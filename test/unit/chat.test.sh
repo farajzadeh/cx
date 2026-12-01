@@ -143,6 +143,18 @@ while IFS= read -r line; do
       text=$(printf '%s' "$line" | jq -r '.message.content | if type == "string" then . else (map(.text? // "") | join("")) end')
       case "$text" in
         crash) exit 3 ;;
+        # A background command that holds stdout, which Claude Code waits for
+        # once its stdin has closed (the `wait` at the end).
+        leftover)
+          sleep 300 &
+          printf '%s' "$!" >"$FAKE_DIR/leftover.pid"
+          printf '%s' "$PPID" >"$FAKE_DIR/agent.pid"
+          replay hello.jsonl
+          ;;
+        slow)
+          sleep 4
+          replay hello.jsonl
+          ;;
         scenario:*) replay "${text#scenario:}.jsonl" ;;
         *) replay hello.jsonl ;;
       esac
@@ -450,6 +462,51 @@ it "reports Claude exiting by itself as claude_exited, code 1"
 assert_eq "$(last | jq -c '[.event, .reason, .code]')" '["exit","claude_exited",1]'
 it "...and exits 1"
 assert_eq "$RC" 1
+
+describe "cx-agent chat — a chat that ends takes what it started with it"
+
+# alive PID — still running (the fake's `sleep`, whose parent is gone or not).
+alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+export CX_CHAT_EXIT_GRACE=1
+
+# The client closes after the turn, while Claude waits for a command it left
+# holding its stdout: the chat ends Claude and the command, and exits 0.
+chat_start api
+send '{"type":"user","message":{"role":"user","content":"leftover"}}'
+wait_for '.type == "result"'
+chat_end
+_left=$(cat "$FAKE_DIR/leftover.pid")
+it "ends Claude Code and what it left running, after the last turn"
+assert_eq "$(last | jq -c '[.event, .reason, .code]')" '["exit","eof",0]'
+it "...exits 0, and the command is gone"
+assert_eq "$RC" 0
+_state=gone
+alive "$_left" && _state=alive && kill "$_left"
+assert_eq "$_state" gone
+
+# Asked to stop (the agent gets SIGTERM, as when ssh drops a chat on a signal).
+chat_start api
+send '{"type":"user","message":{"role":"user","content":"leftover"}}'
+wait_for '.type == "result"'
+kill -TERM "$(cat "$FAKE_DIR/agent.pid")"
+_i=0
+while [ $_i -lt 100 ] && [ ! -e "$TMP/rc" ]; do sleep 0.1; _i=$((_i + 1)); done
+_left=$(cat "$FAKE_DIR/leftover.pid")
+it "a chat asked to stop ends what Claude left running"
+assert_eq "$(cat "$TMP/rc" 2>/dev/null)" 130
+_state=gone
+alive "$_left" && _state=alive && kill "$_left"
+assert_eq "$_state" gone
+exec 3>&-
+
+# A turn still working is not cut by the grace.
+chat_start api
+send '{"type":"user","message":{"role":"user","content":"slow"}}'
+chat_end
+it "lets a turn under way finish after the close, however long"
+assert_eq "$(out '.type == "result"' | wc -l | tr -d ' ')" 1
+assert_eq "$(last | jq -c '[.reason, .code]')" '["eof",0]'
+unset CX_CHAT_EXIT_GRACE
 
 describe "cx-agent chat — what the client may send"
 

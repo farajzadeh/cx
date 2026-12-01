@@ -4788,6 +4788,81 @@ _chat_error() {
   _chat_emit "$(jq -nc --arg m "$1" '{type: "cx", event: "error", message: $m}')"
 }
 
+# _chat_tree PID — PID and every process under it, one per line. A command
+# Claude left running is a descendant, and a signal to Claude alone does not
+# reach it. ps with pid and ppid is all setsid-less, pgrep-less bash 3.2 and
+# BSD have in common.
+_chat_tree() {
+  ps -A -o pid= -o ppid= 2>/dev/null | awk -v root="$1" '
+    { kid[$2] = kid[$2] " " $1 }
+    END {
+      n = 1; q[1] = root
+      for (i = 1; i <= n; i++) {
+        print q[i]
+        m = split(kid[q[i]], a, " ")
+        for (j = 1; j <= m; j++) q[++n] = a[j]
+      }
+    }'
+}
+
+# _chat_live PID — running; a zombie nobody has waited for yet is not.
+_chat_live() {
+  local s
+  s=$(ps -o stat= -p "$1" 2>/dev/null) || return 1
+  case "$s" in '' | Z*) return 1 ;; esac
+}
+
+# _chat_end_tree PID — end PID and everything under it: ask (SIGTERM), and
+# after 3 seconds force (SIGKILL) what is left. The tree is read first, so
+# what is reparented once its parent dies is still found.
+_chat_end_tree() {
+  local pids p alive i=0
+  pids=$(_chat_tree "$1")
+  # shellcheck disable=SC2086
+  kill $pids 2>/dev/null
+  while [ $i -lt 3 ]; do
+    alive=""
+    for p in $pids; do _chat_live "$p" && alive="$alive $p"; done
+    [ -n "$alive" ] || return 0
+    sleep 1
+    i=$((i + 1))
+  done
+  # shellcheck disable=SC2086
+  kill -KILL $pids 2>/dev/null
+  return 0
+}
+
+# _chat_reap — after the client has closed: Claude finishes the turn under way
+# and exits by itself. One that is still there CX_CHAT_EXIT_GRACE seconds (5)
+# after the last turn is over is waiting for a command it left running, which
+# no one will ever read from: it is ended with all that is under it. Turns are
+# counted — a user line sent, a result line seen — so a turn still working is
+# never cut. A holder outside the tree that keeps Claude's stdout open is let
+# go of by ending the reader.
+_chat_reap() {
+  local grace=${CX_CHAT_EXIT_GRACE:-5} quiet=0 i=0
+  case "$grace" in '' | *[!0-9]*) grace=5 ;; esac
+  while _chat_live "$CHAT_CLAUDE_PID"; do
+    if [ $(($(wc -c <"$CHAT_RUN/sent"))) -le $(($(wc -c <"$CHAT_RUN/done"))) ]; then
+      quiet=$((quiet + 1))
+    else
+      quiet=0
+    fi
+    if [ "$quiet" -ge "$grace" ]; then
+      : >"$CHAT_RUN/reaped"
+      _chat_end_tree "$CHAT_CLAUDE_PID"
+      while [ $i -lt 3 ] && _chat_live "$CHAT_OUTPUT_PID"; do
+        sleep 1
+        i=$((i + 1))
+      done
+      kill "$CHAT_OUTPUT_PID" 2>/dev/null
+      return 0
+    fi
+    sleep 1
+  done
+  return 0
+}
+
 # _chat_to_claude LINE — one line onto Claude's stdin, fd 4 in `input`.
 _chat_to_claude() {
   _chat_take 8
@@ -4865,7 +4940,10 @@ $row
 EOF
     case "$typ" in
       # Claude Code's own input format, passed through unchanged.
-      user) _chat_to_claude "$line" ;;
+      user)
+        printf . >>"$CHAT_RUN/sent"
+        _chat_to_claude "$line"
+        ;;
       cx)
         case "$op" in
           permission) _chat_answer "$id" "$behavior" "$line" ;;
@@ -4895,6 +4973,7 @@ EOF
   _chat_mark closing
   _chat_sweep '{"behavior":"deny","message":"The chat was closed before this was answered."}'
   exec 4>&-
+  _chat_reap
   return 0
 }
 
@@ -4929,14 +5008,21 @@ _chat_output() {
     case "$line" in
       *'"control_request"'*) _chat_control "$line" ;;
     esac
+    # A turn over (see _chat_reap).
+    case "$line" in
+      *'"type":"result"'*) printf . >>"$CHAT_RUN/done" ;;
+    esac
     _chat_emit "$line"
   done
   return 0
 }
 
 _chat_cleanup() {
-  [ -n "${CHAT_CLAUDE_PID:-}" ] && kill "$CHAT_CLAUDE_PID" 2>/dev/null
+  # Claude and all it started: a signal to Claude alone leaves a command it
+  # left running behind. The input job (and its reaper) goes first, so it
+  # does not end the same tree a second time.
   [ -n "${CHAT_INPUT_PID:-}" ] && kill "$CHAT_INPUT_PID" 2>/dev/null
+  [ -n "${CHAT_CLAUDE_PID:-}" ] && _chat_end_tree "$CHAT_CLAUDE_PID"
   if [ -n "${CHAT_RUN:-}" ] && [ -d "$CHAT_RUN" ]; then
     : >"$CHAT_RUN/ended" 2>/dev/null
     _chat_sweep '{"cancel":"end"}'
@@ -5071,7 +5157,7 @@ cmd_chat() {
   mkdir "$run/ans" "$run/req" &&
     mkfifo "$run/out" "$run/out.lock" "$run/in.lock" "$run/to-claude" "$run/from-claude" ||
     _chat_fail 1 "could not create the chat's pipes"
-  : >"$run/.cx-chat"
+  : >"$run/.cx-chat" >"$run/sent" >"$run/done"
 
   # chat-mcp is this file, by absolute path: Claude starts it with whatever
   # PATH it has. The server is named so that it cannot be the user's own.
@@ -5145,7 +5231,7 @@ cmd_chat() {
     <"$run/to-claude" >"$run/from-claude" 5<&- 6>&- 7>&- 8>&- &
   CHAT_CLAUDE_PID=$!
   _chat_output <"$run/from-claude" 5<&- &
-  local opid=$!
+  CHAT_OUTPUT_PID=$!
   _chat_input <&5 &
   CHAT_INPUT_PID=$!
   exec 5<&-
@@ -5162,8 +5248,13 @@ cmd_chat() {
     # sends from here on.
     reason=claude_exited
     kill "$CHAT_INPUT_PID" 2>/dev/null
+  elif [ ! -e "$run/reaped" ]; then
+    # The close left the input job watching Claude (_chat_reap), which is
+    # gone. One that ended Claude itself is let finish: it may still have to
+    # let go of the pipe.
+    kill "$CHAT_INPUT_PID" 2>/dev/null
   fi
-  wait "$opid"
+  wait "$CHAT_OUTPUT_PID"
   wait "$CHAT_INPUT_PID" 2>/dev/null
   CHAT_INPUT_PID=""
 
@@ -5175,7 +5266,10 @@ cmd_chat() {
     close) msg="closed on request" ;;
     *) msg="Claude Code exited" ;;
   esac
-  if [ "$st" != 0 ]; then
+  if [ -e "$run/reaped" ]; then
+    # Ended by _chat_reap after its last turn: not an error.
+    msg="$msg; Claude Code was ended, with what it left running"
+  elif [ "$st" != 0 ]; then
     code=1
     msg="$msg; Claude Code exited with status $st"
   fi

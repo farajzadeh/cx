@@ -115,6 +115,17 @@ still waiting for an answer at that point are denied with "The chat was closed
 before this was answered.", so the turn can finish. Nothing keeps running
 afterwards: there is no daemon.
 
+Claude Code can stay alive after its last turn, waiting for a command it left
+running in the background. Once the chat is closed and no turn is under way
+(user lines sent, `result` lines seen), Claude Code gets
+`CX_CHAT_EXIT_GRACE` seconds (default 5) to exit; if it hasn't, it and every
+process under it are asked to end (SIGTERM) and, 3 seconds later, killed. The
+chat then exits 0, and says so in the exit line's `message`. A chat sent
+SIGTERM, SIGINT or SIGHUP ends Claude Code and everything under it the same
+way. SIGKILL can't be caught: a chat killed that way (on the server) leaves
+them running. Killing the local `cx chat` is covered, as long as its stdin is
+then closed and ssh with it: the agent sees the close.
+
 | Exit | |
 |---|---|
 | `0` | ended normally |

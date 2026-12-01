@@ -13,6 +13,14 @@ release sets both to the same number. After upgrading the client, run
 
 ## [Unreleased]
 
+### Fixed
+
+- **A closed `cx chat` no longer leaves Claude Code and its background
+  commands running.** After the close, once no turn is under way, Claude Code
+  that hasn't exited within `CX_CHAT_EXIT_GRACE` seconds (5) is ended with
+  everything under it, and a chat stopped by a signal does the same. Agent
+  change only: run `cx provision --all`.
+
 ## [0.8.0] - 2026-10-24
 
 ### Behaviour changes
