@@ -46,6 +46,7 @@ bash test/unit/observe.test.sh             # the agent's observe: what it reads,
 bash test/unit/event.test.sh               # cx-agent event, the command Claude's hooks run
 bash test/unit/peek.test.sh                # peek's client half, against new and old agents
 bash test/unit/sessions.test.sh            # attach sharing, and cx-agent forget
+bash test/unit/move.test.sh                # cx move / share: export, import, retire, two fake servers
 bash test/unit/onstop.test.sh              # goals that drive themselves, and what they refuse
 bash test/unit/worktree.test.sh            # merged worktrees, against real git
 bash test/unit/jump.test.sh                # cx jump, against a stubbed tmux
@@ -776,6 +777,51 @@ cx's part is starting it, naming it, and reporting it.
   account can make the session run any command. Both the client and the
   agent add that to the bypass warning.
 
+## Moving a conversation
+
+`cx move SRC HOST2:` and `cx share` (`lib/cmd/move.sh`) take a stopped
+session's conversation to a unit that already exists on another server; the
+code moves by git, never by cx. The wire is `cx_agent A export |
+cx_agent B import` in one pipeline, statuses read from `PIPESTATUS` — nothing
+touches the client's disk, and the servers need no SSH access to each other.
+Before it, `export --check` and `import --check` run every refusal, because a
+refusal once the pipe is open arrives buried under import's "bundle is
+incomplete".
+
+What was verified against Claude Code 2.1.334, and must stay true:
+
+- **`--resume <uuid>` searches every directory of the store** and appends
+  where it finds the file. So a move ends with `retire` renaming the source's
+  `<uuid>.jsonl` to `.jsonl.cx-moved` (renaming the directory is not enough),
+  and `import` treats a `<uuid>.jsonl` anywhere in the store as "already
+  here". A retry of the same bundle into the same session is allowed —
+  identical bytes, no other session pinned to it — which is what makes the
+  copy idempotent.
+- **Paths in the transcript are absolute**, including saved tool output at
+  `~/.claude/projects/<enc>/<uuid>/tool-results/*.txt`. Import rewrites, with
+  sed, the source's `<store>/<uuid>`, `<store>` and unit path (longest first)
+  wherever followed by a non-name character or the end of the line, so
+  `/p/api2` survives `/p/api`. Paths outside `[A-Za-z0-9._/-]` are refused
+  rather than escaped. Not awk: a line can be megabytes, and an awk loop that
+  re-cuts the line after each match is quadratic.
+- **A share is a fork made by import**: new uuid, `<uuid>/` renamed,
+  `"sessionId":"U"` rewritten (only that exact key — `derived-from` keeps
+  naming U, as Claude's own fork does). `--fork-session` is not used: it
+  needs U on the destination and leaves the fork's saved outputs in U's
+  directory. A move within one server is also a fork.
+- The bundle is a tar (gzipped where gzip exists; import reads the magic
+  number) with `manifest.json` **last**, so a stream cut short has no
+  manifest and is refused; the transcript's size is checked against it too.
+- **Order is copy, then retire**, and retire refuses (exit 4) if the source
+  transcript's size differs from what export saw: it was carried on
+  mid-move, the copy is behind, and both are kept for the human to choose.
+  A move never leaves zero copies.
+- The destination's pin is **replaced, not merged** — `perm_mode`, `hooks`,
+  `remote_control` described a process on the source (9a).
+- The transcript's `session-owner` entry names the account that wrote it and
+  is carried as is; Claude neither checks nor corrects it on resume (tried
+  with a forged one). Different accounts on the two servers is untested.
+
 ## cx web
 
 One page, served by `cx web`, that watches and steers every session. The
@@ -919,6 +965,12 @@ dead session's transcript unless a tail was asked for**, since its state is
 line must be parsed with `jq -R 'fromjson? // empty'` — **the `?` is
 load-bearing**: the file is append-only and being written while we read it, so
 its last line is routinely a half-written object.
+
+Two more, relied on by `cx move` (see **Moving a conversation**):
+`claude --resume <uuid>` finds the conversation in **any** directory of the
+store, not only the current directory's; and the transcript names paths
+**absolutely**, including the files under `<uuid>/tool-results/` it saved
+oversized tool output to.
 
 Every reader degrades rather than failing: absent store → `sessions` is `null`
 (rendered `?`), no adoptable id → a fresh uuid is generated, no `.jsonl` for a

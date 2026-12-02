@@ -49,10 +49,12 @@ set -eu
 # 0.8.0 added Remote Control: open --rc/--rc-name, the rc verb for a
 # project's own setting, remote_control and perm_mode in observe, and tail,
 # which reads a conversation from a byte offset for cx web.
+# 0.9.0 added export, import and retire: a conversation moving to another
+# server (cx move), or forked onto one (cx share).
 # The client feature-gates on this: an
 # older agent would reject the new flags and verbs as unknown options, which
 # says nothing about needing to re-provision.
-CX_AGENT_VERSION="0.8.1"
+CX_AGENT_VERSION="0.9.0"
 
 CX_DATA_DIR="${CX_DATA_DIR:-$HOME/.local/share/cx}"
 CX_REGISTRY="${CX_REGISTRY:-$CX_DATA_DIR/projects.json}"
@@ -2953,6 +2955,478 @@ cmd_forget() {
 
   rm -f "$CX_STATE_DIR/$uuid" "$CX_STATE_DIR/$uuid.line" 2>/dev/null || true
   jq -nc --arg t "$slug" --arg u "$uuid" '{target: $t, forgotten: true, uuid: $u}'
+}
+
+# ---------------------------------------------------------------------------
+# export / import / retire — a conversation moving to another server
+# ---------------------------------------------------------------------------
+#
+# `cx move` and `cx share` are these three verbs with the client in the
+# middle: `ssh A cx-agent export | ssh B cx-agent import`. Nothing lands on the
+# client, which stays stateless, and the servers need no SSH access to each
+# other — the client already holds a key for each.
+#
+# What travels is the conversation as Claude Code keeps it: <uuid>.jsonl, the
+# <uuid>/ directory beside it (subagent transcripts, and tool output too large
+# to keep inline, saved as files the transcript names by ABSOLUTE path), and
+# the project's auto-memory. The rules below were verified against Claude
+# Code 2.1.334:
+#
+# - `--resume <uuid>` finds a conversation in ANY directory of the store and
+#   appends to it there. So placing it in the unit's own directory is for cx
+#   (open, ls and observe look there), and a move must leave the source with
+#   no <uuid>.jsonl at all: `retire` renames it, and Claude does not find the
+#   renamed file. Renaming the directory instead is not enough.
+# - The transcript names paths absolutely: every entry's cwd, every file a
+#   tool touched, the saved tool outputs under the store. Resuming somewhere
+#   else works without rewriting them, but a saved output then reads as "File
+#   does not exist". So import rewrites the source's unit path and store
+#   directory to this server's, unless told not to.
+# - A share is a fork, and import makes it: a new uuid, the directory renamed,
+#   `"sessionId"` rewritten. Claude's own --fork-session copies the transcript
+#   but leaves the saved outputs pointing into the original's directory, and
+#   needs the original on this server to fork from — a second, resumable copy
+#   of a conversation another server may still be writing (invariant 12).
+#   `derived-from` entries keep naming the original; that is provenance, and
+#   Claude's own fork keeps it too.
+
+# What a moved conversation is renamed to on the server it left.
+CX_MOVED_SUFFIX=".cx-moved"
+
+# _conversation_of SLUG DIR — the conversation a session holds: its pin, or,
+# for a unit's default session, the one `open` would adopt.
+_conversation_of() {
+  local u=""
+  if u=$(_session_uuid_get "$1" 2>/dev/null); then
+    printf '%s' "$u"
+    return 0
+  fi
+  case "$1" in *@*) return 1 ;; esac
+  _newest_session_id "$2"
+}
+
+# _conversation_busy SLUG [UUID] — why nobody may take this conversation now,
+# or nothing. A tmux session, a cx chat, or any live Claude process holding
+# UUID: one started by hand has no tmux session cx would see, and copying a
+# conversation that is still being written copies half of it.
+_conversation_busy() {
+  if _tmux_has "$(_tmux_name "$1")"; then
+    printf '%s is running — stop it first' "$1"
+  elif _chat_holds "$1"; then
+    printf '%s is held by a cx chat — let it finish first' "$1"
+  elif [ -n "${2:-}" ] &&
+    _observe_claude | awk -F'\t' -v u="$2" '$1 == u { f = 1 } END { exit !f }'; then
+    printf 'a Claude Code process is still running conversation %s' "$2"
+  fi
+}
+
+# _rewrite_path_ok PATH — can PATH go into a sed expression as a literal?
+# Everything cx makes is letters, digits, . _ - and /; anything else is
+# refused rather than escaped, because escaping for sed is the kind of code
+# that is right until the one character nobody tested.
+_rewrite_path_ok() {
+  case "$1" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  case "$1" in
+    *[!A-Za-z0-9._/-]*) return 1 ;;
+  esac
+  return 0
+}
+
+# _REWRITE — the sed arguments _rewrite_add has collected.
+_REWRITE=()
+
+# _rewrite_add FROM TO — rewrite the path FROM to TO wherever it is a whole
+# path or a prefix of one: followed by a character a name cannot contain, or
+# by the end of the line. So /p/api becomes /q/api in "/p/api/x", "/p/api" and
+# "cd /p/api && ls", and /p/api2 is left alone.
+#
+# sed rather than awk: a transcript line can be megabytes, and an awk loop
+# that cuts the line after every match copies the rest of it each time.
+# Longer paths are added first by the caller, so the store directory with the
+# uuid on it wins over the store directory alone.
+_rewrite_add() {
+  local from="$1" to="$2" lit
+  [ "$from" != "$to" ] || return 0
+  _rewrite_path_ok "$from" && _rewrite_path_ok "$to" ||
+    die "cannot rewrite $from to $to: only letters, digits, . _ - and / are handled (--no-rewrite skips it)" 1
+  # `.` is the only character allowed above that means something in a basic
+  # regular expression; `#` is the delimiter and cannot occur.
+  lit=$(printf '%s' "$from" | sed 's/\./\\./g')
+  _REWRITE=("${_REWRITE[@]+"${_REWRITE[@]}"}"
+    -e "s#$lit\\([^A-Za-z0-9._-]\\)#$to\\1#g" -e "s#$lit\$#$to#")
+}
+
+# _unit_opts — the <name> [--worktree W] [--session L] every verb here takes,
+# plus whatever the caller lists in _UNIT_EXTRA as "flag:var" (a value) or
+# "flag=var" (a switch, set to 1). Sets _U_NAME, _U_WT, _U_LABEL.
+_U_NAME=""
+_U_WT=""
+_U_LABEL=""
+_unit_opts() {
+  local verb="$1" spec matched
+  shift
+  _U_NAME=""
+  _U_WT=""
+  _U_LABEL=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --worktree)
+        shift
+        _U_WT="${1:-}"
+        ;;
+      --session)
+        shift
+        _U_LABEL="${1:-}"
+        ;;
+      -*)
+        matched=0
+        for spec in ${_UNIT_EXTRA:-}; do
+          case "$spec" in
+            "$1:"*)
+              shift
+              eval "${spec#*:}=\${1:-}"
+              matched=1
+              ;;
+            "$1="*)
+              eval "${spec#*=}=1"
+              matched=1
+              ;;
+          esac
+          [ "$matched" = 1 ] && break
+        done
+        [ "$matched" = 1 ] || die "unknown option: $1" 3
+        ;;
+      *) [ -z "$_U_NAME" ] && _U_NAME="$1" ;;
+    esac
+    shift
+  done
+  [ -n "$_U_NAME" ] || die "usage: cx-agent $verb <name> [--worktree W] [--session L]" 3
+  if [ -n "$_U_WT" ]; then _validate_label "worktree name" "$_U_WT"; fi
+  if [ -n "$_U_LABEL" ]; then _validate_label "session label" "$_U_LABEL"; fi
+  _registry_ensure
+}
+
+# _pinned_elsewhere SLUG UUID — another session already pinned to UUID. Two
+# sessions on one conversation are two writers the moment both are opened.
+_pinned_elsewhere() {
+  [ -e "$CX_SESSIONS" ] || return 1
+  jq -e --arg s "$1" --arg u "$2" \
+    '[.sessions // {} | to_entries[] | select(.key != $s and .value.uuid == $u)] | length > 0' \
+    "$CX_SESSIONS" >/dev/null 2>&1
+}
+
+_is_uuid() {
+  case "$1" in
+    *[!0-9a-f-]*) return 1 ;;
+    ????????-????-????-????-????????????) return 0 ;;
+  esac
+  return 1
+}
+
+# export — the conversation a session holds, as a tar stream on stdout
+# (gzipped where gzip exists; import tells by the magic number). Written as
+# names that say what each part is, not the uuid, so import decides the uuid.
+#
+# The manifest is the LAST member, on purpose: a stream cut short — an export
+# that died, a dropped connection — has no manifest, and import refuses it.
+cmd_export() {
+  local check=0
+  _UNIT_EXTRA="--check=check" _unit_opts export "$@"
+  local name="$_U_NAME" wt="$_U_WT" label="$_U_LABEL"
+  local dir slug uuid store busy
+  dir=$(_unit_dir "$name" "$wt") || exit $?
+  slug=$(_slug "$name" "$wt" "$label")
+  uuid=$(_conversation_of "$slug" "$dir") || die "$slug has no conversation" 2
+  store=$(_session_dir "$dir")
+  [ -f "$store/$uuid.jsonl" ] || die "$slug has no conversation on disk yet" 2
+  busy=$(_conversation_busy "$slug" "$uuid")
+  [ -z "$busy" ] || die "$busy" 4
+  # --check: everything above, and what would be sent, without sending it.
+  if [ "$check" = 1 ]; then
+    jq -nc --arg t "$slug" --arg u "$uuid" --arg dir "$dir" \
+      --argjson bytes "$(_file_bytes "$store/$uuid.jsonl")" \
+      --argjson files "$([ -d "$store/$uuid" ] && echo true || echo false)" \
+      '{target: $t, uuid: $u, path: $dir, bytes: $bytes, files: $files}'
+    return 0
+  fi
+  [ -t 1 ] && die "export writes a tar stream: pipe it into cx-agent import" 3
+
+  local stage items="conversation.jsonl" files=false memory=false cver bytes
+  stage=$(mktemp -d "${TMPDIR:-/tmp}/cx-export.XXXXXX") || die "cannot create a staging directory" 1
+  # shellcheck disable=SC2064
+  trap "rm -rf '$stage'" EXIT INT TERM
+
+  # Links, archived with -h: nothing is copied before it is sent.
+  ln -s "$store/$uuid.jsonl" "$stage/conversation.jsonl"
+  if [ -d "$store/$uuid" ]; then
+    ln -s "$store/$uuid" "$stage/files"
+    items="$items files"
+    files=true
+  fi
+  if [ -d "$store/memory" ] && [ -n "$(ls -A "$store/memory" 2>/dev/null)" ]; then
+    ln -s "$store/memory" "$stage/memory"
+    items="$items memory"
+    memory=true
+  fi
+
+  bytes=$(_file_bytes "$store/$uuid.jsonl")
+  # The Claude Code that last wrote it, so the client can warn when the other
+  # server's is older than the transcript it is being handed.
+  cver=$(tail -c 262144 "$store/$uuid.jsonl" 2>/dev/null |
+    grep -o '"version":"[0-9][0-9.]*"' | tail -1 | cut -d'"' -f4) || cver=""
+  jq -n --arg uuid "$uuid" --arg slug "$slug" --arg dir "$dir" --arg store "$store" \
+    --argjson bytes "${bytes:-0}" --arg cver "$cver" --argjson files "$files" \
+    --argjson memory "$memory" --arg agent "$CX_AGENT_VERSION" '
+    {v: 1, uuid: $uuid, slug: $slug, dir: $dir, store: $store, bytes: $bytes,
+     claude_version: (if $cver == "" then null else $cver end),
+     files: $files, memory: $memory, agent: $agent}' >"$stage/manifest.json"
+  items="$items manifest.json"
+
+  # tar's status survives the pipe through a file: there is no pipefail here.
+  # shellcheck disable=SC2086  # items is a list of fixed names
+  if have gzip; then
+    { tar -chf - -C "$stage" $items || printf x >"$stage/failed"; } | gzip -c
+  else
+    tar -chf - -C "$stage" $items || printf x >"$stage/failed"
+  fi
+  [ ! -e "$stage/failed" ] || die "could not archive $slug's conversation" 1
+}
+
+# import — what export wrote, on stdin, installed as SLUG's conversation.
+#
+# Staged under CX_DATA_DIR, checked against its manifest, rewritten, and only
+# then moved into the store, the saved outputs before the transcript: a
+# transcript in place is what makes a conversation exist, so it goes last.
+# Importing the same bundle twice is harmless — the second finds the first's
+# identical transcript and only re-pins — which is what lets the client retry.
+_IMPORT_STAGE=""
+_import_cleanup() {
+  [ -n "$_IMPORT_STAGE" ] && rm -rf "$_IMPORT_STAGE" 2>/dev/null
+  return 0
+}
+cmd_import() {
+  local fork=0 norewrite=0 check=0 want=""
+  _UNIT_EXTRA="--fork=fork --no-rewrite=norewrite --check=check --uuid:want" _unit_opts import "$@"
+  local name="$_U_NAME" wt="$_U_WT" label="$_U_LABEL"
+
+  local dir slug busy dstore
+  dir=$(_unit_dir "$name" "$wt") || exit $?
+  [ -d "$dir" ] || die "directory is missing: $dir" 1
+  slug=$(_slug "$name" "$wt" "$label")
+  busy=$(_conversation_busy "$slug")
+  [ -z "$busy" ] || die "$busy" 4
+  dstore=$(_session_dir "$dir")
+
+  # --check [--uuid U]: whether a conversation U could be installed here,
+  # before anything is sent. The real import checks all of it again.
+  if [ "$check" = 1 ]; then
+    local cold="" cf where=""
+    cold=$(_session_uuid_get "$slug" 2>/dev/null) || cold=""
+    if [ -n "$cold" ] && [ "$cold" != "$want" ] && [ -f "$dstore/$cold.jsonl" ]; then
+      die "$slug already holds a conversation of its own: forget it first, or use another @label" 4
+    fi
+    if [ "$fork" = 0 ] && [ -n "$want" ]; then
+      _is_uuid "$want" || die "--uuid takes a conversation id" 3
+      for cf in "$CX_CLAUDE_DIR"/projects/*/"$want.jsonl"; do
+        [ -e "$cf" ] || continue
+        where="$cf"
+        break
+      done
+      if [ -n "$where" ] &&
+        { [ "$where" != "$dstore/$want.jsonl" ] || _pinned_elsewhere "$slug" "$want"; }; then
+        die "conversation $want is already on this server, at $where" 4
+      fi
+    fi
+    jq -nc --arg t "$slug" --arg dir "$dir" --argjson again "$([ -n "$where" ] && echo true || echo false)" \
+      '{target: $t, path: $dir, ok: true, again: $again}'
+    return 0
+  fi
+  [ -t 0 ] && die "import reads what cx-agent export wrote, on stdin" 3
+
+  mkdir -p "$CX_DATA_DIR"
+  _IMPORT_STAGE=$(mktemp -d "$CX_DATA_DIR/import.XXXXXX") || die "cannot create a staging directory" 1
+  trap _import_cleanup EXIT INT TERM
+  local stage="$_IMPORT_STAGE" magic
+  cat >"$stage/bundle" || die "could not read the bundle" 1
+  mkdir "$stage/x"
+  magic=$(od -An -tx1 -N2 "$stage/bundle" 2>/dev/null | tr -d ' \n')
+  if [ "$magic" = 1f8b ]; then
+    have gzip || die "the bundle is gzipped and this server has no gzip" 1
+    gzip -dc "$stage/bundle" | tar -xf - -C "$stage/x" 2>/dev/null ||
+      die "the bundle is damaged" 1
+  else
+    tar -xf "$stage/bundle" -C "$stage/x" 2>/dev/null || die "the bundle is damaged" 1
+  fi
+  rm -f "$stage/bundle"
+
+  local m="$stage/x/manifest.json" conv="$stage/x/conversation.jsonl"
+  [ -f "$m" ] || die "the bundle is incomplete (no manifest): did the export fail?" 1
+  local v src sdir sstore bytes cver row
+  row=$(jq -r '[(.v | tostring), (.uuid // ""), (.dir // ""), (.store // ""),
+    (.bytes // -1 | tostring), (.claude_version // "")] | @tsv' "$m" 2>/dev/null) ||
+    die "the bundle's manifest is unreadable" 1
+  IFS='	' read -r v src sdir sstore bytes cver <<EOF
+$row
+EOF
+  [ "$v" = 1 ] || die "the bundle is format $v, which this agent does not know: run cx provision" 1
+  _is_uuid "$src" || die "the bundle names no valid conversation id" 1
+  [ -f "$conv" ] && [ "$(_file_bytes "$conv")" = "$bytes" ] ||
+    die "the bundle is incomplete (the conversation is cut short)" 1
+
+  local new old
+  if [ "$fork" = 1 ]; then
+    new=$(_uuid) || die "could not generate a conversation id" 1
+  else
+    new="$src"
+  fi
+  old=$(_session_uuid_get "$slug" 2>/dev/null) || old=""
+  if [ -n "$old" ] && [ "$old" != "$new" ] && [ -f "$dstore/$old.jsonl" ]; then
+    die "$slug already holds a conversation of its own: forget it first, or use another @label" 4
+  fi
+
+  _REWRITE=()
+  if [ "$norewrite" = 0 ]; then
+    [ -n "$sstore" ] && _rewrite_add "$sstore/$src" "$dstore/$new"
+    [ -n "$sstore" ] && _rewrite_add "$sstore" "$dstore"
+    [ -n "$sdir" ] && _rewrite_add "$sdir" "$dir"
+  fi
+  local rewritten=false
+  [ ${#_REWRITE[@]} -gt 0 ] && rewritten=true
+  if [ "$fork" = 1 ]; then
+    _REWRITE=("${_REWRITE[@]+"${_REWRITE[@]}"}"
+      -e "s#\"sessionId\":\"$src\"#\"sessionId\":\"$new\"#g")
+  fi
+
+  mkdir -p "$dstore" || die "cannot create $dstore" 1
+  # A dot name: Claude reads *.jsonl in this directory, and so does cx.
+  local tmp="$dstore/.cx-import.$$"
+  if [ ${#_REWRITE[@]} -gt 0 ]; then
+    sed "${_REWRITE[@]+"${_REWRITE[@]}"}" "$conv" >"$tmp" || {
+      rm -f "$tmp"
+      die "could not rewrite the conversation" 1
+    }
+  else
+    cp "$conv" "$tmp" || die "could not write into $dstore" 1
+  fi
+
+  # Claude finds a conversation anywhere in its store, so "already here" means
+  # anywhere, not only in this unit's directory.
+  local f existing="" already=false
+  for f in "$CX_CLAUDE_DIR"/projects/*/"$new.jsonl"; do
+    [ -e "$f" ] || continue
+    existing="$f"
+    break
+  done
+  if [ -n "$existing" ]; then
+    if [ "$existing" = "$dstore/$new.jsonl" ] && cmp -s "$tmp" "$existing" &&
+      ! _pinned_elsewhere "$slug" "$new"; then
+      already=true
+      rm -f "$tmp"
+    else
+      rm -f "$tmp"
+      die "conversation $new is already on this server, at $existing" 4
+    fi
+  fi
+
+  local memory=none
+  if [ "$already" = false ]; then
+    if [ -d "$stage/x/files" ]; then
+      mkdir -p "$dstore/$new" && cp -R "$stage/x/files/." "$dstore/$new/" || {
+        rm -f "$tmp"
+        die "could not copy the conversation's files into $dstore/$new" 1
+      }
+    fi
+    mv -f "$tmp" "$dstore/$new.jsonl" || die "could not install the conversation" 1
+  fi
+  # Memory is the project's, not the conversation's: never merged into one
+  # that already has some.
+  if [ -d "$stage/x/memory" ]; then
+    if [ -d "$dstore/memory" ] && [ -n "$(ls -A "$dstore/memory" 2>/dev/null)" ]; then
+      memory=kept
+    else
+      mkdir -p "$dstore/memory" && cp -R "$stage/x/memory/." "$dstore/memory/" && memory=installed ||
+        memory=failed
+    fi
+  fi
+
+  # The pin is replaced, not merged: a permission mode, hooks or Remote
+  # Control recorded for this slug described a process that is not this one.
+  _sessions_ensure
+  _lock
+  # shellcheck disable=SC2064
+  trap "_unlock; _import_cleanup" EXIT INT TERM
+  jq --arg s "$slug" --arg u "$new" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '.sessions[$s] = {uuid: $u, created_at: $t}' "$CX_SESSIONS" >"$CX_SESSIONS.new" || {
+    _unlock
+    die "could not write $CX_SESSIONS" 1
+  }
+  mv -f "$CX_SESSIONS.new" "$CX_SESSIONS"
+  _unlock
+  trap _import_cleanup EXIT INT TERM
+
+  local here="" cbin
+  if cbin=$(_find_claude 2>/dev/null) && [ -n "$cbin" ]; then
+    here=$("$cbin" --version 2>/dev/null | awk '{ print $1; exit }') || here=""
+  fi
+  jq -nc --arg t "$slug" --arg u "$new" --arg src "$src" --argjson fork "$([ "$fork" = 1 ] && echo true || echo false)" \
+    --argjson rw "$rewritten" --argjson bytes "$bytes" --arg mem "$memory" \
+    --argjson already "$already" --arg dir "$dir" --arg cver "$cver" --arg here "$here" '
+    {target: $t, uuid: $u, source_uuid: $src, forked: $fork, rewritten: $rw,
+     bytes: $bytes, memory: $mem, already: $already, path: $dir,
+     claude_version: {source: (if $cver == "" then null else $cver end),
+                      here: (if $here == "" then null else $here end)}}'
+}
+
+# retire — after a move, the source lets go: the transcript is renamed so
+# neither Claude nor cx finds it, and the pin is dropped. Renamed rather than
+# deleted, so a move is never the thing that loses a conversation.
+#
+# --bytes is the size export saw. A conversation that has grown since was
+# carried on here while it was being copied, and then the copy is the stale
+# one: refused, both kept, and the human decides.
+cmd_retire() {
+  local uuid="" bytes=""
+  _UNIT_EXTRA="--uuid:uuid --bytes:bytes" _unit_opts retire "$@"
+  local name="$_U_NAME" wt="$_U_WT" label="$_U_LABEL"
+  _is_uuid "$uuid" || die "usage: cx-agent retire <name> [--worktree W] [--session L] --uuid U --bytes N" 3
+  case "$bytes" in '' | *[!0-9]*) die "--bytes takes a number" 3 ;; esac
+
+  local dir slug f busy already=false now
+  dir=$(_unit_dir "$name" "$wt") || exit $?
+  slug=$(_slug "$name" "$wt" "$label")
+  f="$(_session_dir "$dir")/$uuid.jsonl"
+  if [ -e "$f" ]; then
+    busy=$(_conversation_busy "$slug" "$uuid")
+    [ -z "$busy" ] || die "$busy" 4
+    now=$(_file_bytes "$f")
+    [ "$now" = "$bytes" ] ||
+      die "conversation $uuid changed after it was copied ($bytes bytes then, $now now); both copies are kept" 4
+    mv -f "$f" "$f$CX_MOVED_SUFFIX" || die "could not rename $f" 1
+  elif [ -e "$f$CX_MOVED_SUFFIX" ]; then
+    already=true
+  else
+    die "conversation $uuid is not in $slug's directory" 2
+  fi
+
+  if [ -e "$CX_SESSIONS" ]; then
+    _lock
+    trap "_unlock" EXIT INT TERM
+    jq --arg s "$slug" --arg u "$uuid" \
+      'if .sessions[$s].uuid == $u then del(.sessions[$s]) else . end' \
+      "$CX_SESSIONS" >"$CX_SESSIONS.new" || {
+      _unlock
+      die "could not write $CX_SESSIONS" 1
+    }
+    mv -f "$CX_SESSIONS.new" "$CX_SESSIONS"
+    _unlock
+    trap - EXIT INT TERM
+  fi
+  rm -f "$CX_STATE_DIR/$uuid" "$CX_STATE_DIR/$uuid.line" 2>/dev/null || true
+  jq -nc --arg t "$slug" --arg u "$uuid" --argjson already "$already" \
+    '{target: $t, uuid: $u, retired: true, already: $already}'
 }
 
 # ---------------------------------------------------------------------------
@@ -5966,6 +6440,16 @@ cx-agent — server-side helper for cx (not intended for direct use)
                                 type a prompt into a live session (stdin)
   forget <name> [--worktree W] [--session L]
                                 drop a finished session's pin
+  export <name> [--worktree W] [--session L] [--check]
+                                a stopped session's conversation, as a tar
+                                stream on stdout, for import
+  import <name> [--worktree W] [--session L] [--fork] [--no-rewrite]
+                                install what export wrote (stdin) as this
+                                session's conversation; --fork: a new id
+         <name> ... --check [--uuid U] [--fork]
+                                only whether it could be
+  retire <name> [--worktree W] [--session L] --uuid U --bytes N
+                                after a move, rename the source's copy away
   tail <name> [--worktree W] [--session L] [--from OFFSET --uuid U] [--max N]
                                 a conversation from a byte offset, for cx web
   view <name> [--worktree W] [--session L]
@@ -6064,6 +6548,9 @@ main() {
     observe) cmd_observe "$@" ;;
     nudge) cmd_nudge "$@" ;;
     forget) cmd_forget "$@" ;;
+    export) cmd_export "$@" ;;
+    import) cmd_import "$@" ;;
+    retire) cmd_retire "$@" ;;
     tail) cmd_tail "$@" ;;
     view) cmd_view "$@" ;;
     rc) cmd_rc "$@" ;;
