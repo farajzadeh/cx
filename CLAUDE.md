@@ -65,6 +65,7 @@ bash test/unit/signin.test.sh              # doctor's "signed in": a token or Cl
 bash test/integration/hosts.test.sh        # a single integration suite
 bash test/integration/worktrees.test.sh    # worktrees end to end
 bash test/integration/driving.test.sh      # observe, nudge and goals end to end
+bash test/integration/move.test.sh         # cx move / share between two real SSH servers
 docker run --rm -v "$PWD":/w -w /w bash:3.2 bash test/unit/compat.test.sh
 
 ./test/lint-portability.sh                 # the bash-3.2/BSD construct ban, alone
