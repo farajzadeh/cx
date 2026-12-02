@@ -43,6 +43,8 @@ _cx_cmd_desc=(
   'rc:Remote Control, per project'
   'stop:end a session'
   'forget:drop a finished session from the lists'
+  'move:move a conversation to another server'
+  'share:give another server its own copy of a conversation'
   'peek:what each session is doing now'
   'tail:a session'"'"'s conversation, from where you left off'
   'nudge:type a prompt into a running session'
@@ -209,6 +211,11 @@ _cx_specs() {
       '1:target:_cx_target all') ;;
     stop) reply=('--all[every session of the project]' '1:session:_cx_target live') ;;
     forget) reply=('1:session:_cx_target known') ;;
+    move | share) reply=(
+      '--no-rewrite[keep the paths in the conversation as they were]'
+      '(-n --dry-run)'{-n,--dry-run}'[check both sides, change nothing]'
+      '1:session:_cx_target all'
+      '2:destination:_cx_target hostcolon') ;;
     'rc on' | 'rc off' | 'rc default') reply=('1:project:_cx_target projects') ;;
     peek) reply=(
       '--all[list finished sessions too]'

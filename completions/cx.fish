@@ -126,6 +126,8 @@ for c in \
     'rc	Remote Control, per project' \
     'stop	end a session' \
     'forget	drop a finished session from the lists' \
+    'move	move a conversation to another server' \
+    'share	give another server its own copy of a conversation' \
     'peek	what each session is doing now' \
     "tail	a session's conversation, from where you left off" \
     'nudge	send a prompt to a running session' \
@@ -160,6 +162,9 @@ complete -c cx -n '__cx_using open resume shell code ask chat peek tail rm find 
 complete -c cx -n '__cx_sub wt add' -a '(__cx_targets | string match -v -r "[/@]" | string replace -r "^([^\t]*:[^\t]+)\t.*" "\$1/")'
 complete -c cx -n '__cx_using stop nudge' -a '(__cx_targets live)'
 complete -c cx -n '__cx_using forget' -a '(__cx_targets known)'
+complete -c cx -n '__cx_using move share' -a '(__cx_targets) (__cx_hosts | string replace -r "^([^\t]*)" "\$1:")'
+complete -c cx -n '__cx_using move share' -l no-rewrite -d 'keep the paths in the conversation as they were'
+complete -c cx -n '__cx_using move share' -s n -l dry-run -d 'check both sides, change nothing'
 complete -c cx -n '__cx_sub rc on off default' -a '(__cx_targets | string match -v -r "[/@]")'
 complete -c cx -n '__cx_sub goal show dod pause resume done log on-stop rm member' -a '(__cx_goals)'
 complete -c cx -n '__cx_sub goal member' -a 'add rm'

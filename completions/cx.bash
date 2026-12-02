@@ -23,7 +23,7 @@
 # Tables
 # ---------------------------------------------------------------------------
 
-_cx_commands="host provision login doctor usage new ls rm wt worktree open resume shell code ask chat status rc stop forget peek tail nudge web bar tabs jump goal driver cache completion find pick help version"
+_cx_commands="host provision login doctor usage new ls rm wt worktree open resume shell code ask chat status rc stop forget move share peek tail nudge web bar tabs jump goal driver cache completion find pick help version"
 
 # Valid anywhere in the argv: bin/cx strips them before choosing a subcommand.
 _cx_global_flags="-r --refresh --no-cache --stale --json -y --yes --no-color"
@@ -70,6 +70,7 @@ _cx_flags() {
     peek) printf '%s' "--all --tail=word --goal=goal" ;;
     usage) printf '%s' "--days=word" ;;
     nudge) printf '%s' "--force" ;;
+    move | share) printf '%s' "--no-rewrite --dry-run -n" ;;
     tail) printf '%s' "--max=word --from=word --uuid=word" ;;
     web) printf '%s' "--listen=word --interval=word --allow-host=word --print-url --rotate-token --rebuild --terminal" ;;
     bar) printf '%s' "--setup --plain --attached --color --icons=icons --window=all --max=word --states=states --label=word" ;;
@@ -109,6 +110,8 @@ _cx_positional() {
     find:* | pick:*) printf all ;; # query words; a target is a fine one
     stop:1 | nudge:1) printf live ;;
     forget:1) printf known ;;
+    move:1 | share:1) printf all ;;
+    move:2 | share:2) printf hostcolon ;; # usually just the server
     "rc on:1" | "rc off:1" | "rc default:1") printf projects ;;
     completion:1) printf shell ;;
     "goal show:1" | "goal dod:1" | "goal pause:1" | "goal resume:1" | "goal done:1") printf goal ;;
