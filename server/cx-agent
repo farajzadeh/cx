@@ -5157,7 +5157,10 @@ cmd_chat() {
   mkdir "$run/ans" "$run/req" &&
     mkfifo "$run/out" "$run/out.lock" "$run/in.lock" "$run/to-claude" "$run/from-claude" ||
     _chat_fail 1 "could not create the chat's pipes"
-  : >"$run/.cx-chat" >"$run/sent" >"$run/done"
+  : >"$run/.cx-chat"
+  # The turn counts _chat_reap compares: a byte per user line, per result.
+  : >"$run/sent"
+  : >"$run/done"
 
   # chat-mcp is this file, by absolute path: Claude starts it with whatever
   # PATH it has. The server is named so that it cannot be the user's own.

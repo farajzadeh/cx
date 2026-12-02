@@ -490,7 +490,10 @@ send '{"type":"user","message":{"role":"user","content":"leftover"}}'
 wait_for '.type == "result"'
 kill -TERM "$(cat "$FAKE_DIR/agent.pid")"
 _i=0
-while [ $_i -lt 100 ] && [ ! -e "$TMP/rc" ]; do sleep 0.1; _i=$((_i + 1)); done
+while [ $_i -lt 100 ] && [ ! -e "$TMP/rc" ]; do
+  sleep 0.1
+  _i=$((_i + 1))
+done
 _left=$(cat "$FAKE_DIR/leftover.pid")
 it "a chat asked to stop ends what Claude left running"
 assert_eq "$(cat "$TMP/rc" 2>/dev/null)" 130
