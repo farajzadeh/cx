@@ -4805,10 +4805,11 @@ _chat_tree() {
     }'
 }
 
-# _chat_live PID — running; a zombie nobody has waited for yet is not.
+# _chat_live PID — running; a zombie nobody has waited for yet is not. The
+# whole list is read, as in _chat_tree: BusyBox's ps (Alpine) has no -p.
 _chat_live() {
   local s
-  s=$(ps -o stat= -p "$1" 2>/dev/null) || return 1
+  s=$(ps -A -o pid= -o stat= 2>/dev/null | awk -v p="$1" '$1 == p { print $2; exit }')
   case "$s" in '' | Z*) return 1 ;; esac
 }
 
