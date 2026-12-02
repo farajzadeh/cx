@@ -138,6 +138,12 @@ conversation a live tmux session holds (exit 4, `refused` on its stdout), and
 while one runs, `cx open`, `cx ask @label`, `cx forget` and a second chat
 refuse it in turn.
 
+Between servers the same rule decides what `cx move` and `cx share` can be:
+two servers writing one conversation id are two writers that nothing will
+ever merge. So a share is a fork with its own id, and a move renames the
+source's copy away once the destination has it (see "Moving a conversation"
+below).
+
 Steering a running session is `tmux send-keys` into its pane — never a second
 `claude`. The text goes through a paste buffer (`load-buffer` from stdin,
 `paste-buffer -d`, then `C-m`) rather than as a `send-keys` argument, because a
@@ -347,6 +353,42 @@ between them. It is fixed when the session starts, like the permission mode.
 claude.ai is a remote screen on the one process that writes the conversation,
 not a second writer, so invariant 8 holds. Design notes, what was verified and
 the threat model are in [WEB.md](WEB.md).
+
+## Moving a conversation between servers
+
+`cx move` and `cx share` take a stopped session's conversation to a project or
+worktree that already exists on another server. cx moves the conversation, not
+the code: the branch gets there the way it always would, by git.
+
+The data goes `ssh A cx-agent export | ssh B cx-agent import` through the
+client, which writes nothing and gives the servers no access to each other.
+What goes is what Claude Code keeps for the conversation: `<uuid>.jsonl`, the
+`<uuid>/` directory beside it (subagent transcripts, and tool output too large
+to keep inline, which the transcript names by absolute path), and the project's
+auto-memory if the destination has none.
+
+Three things found by trying it against Claude Code 2.1.334 decide the rest:
+
+- **`claude --resume <uuid>` searches the whole store** and appends to the
+  conversation wherever it finds it. So the source must be left with no
+  `<uuid>.jsonl` at all: after a move, `retire` renames it to
+  `<uuid>.jsonl.cx-moved`, which neither Claude nor cx finds. Nothing is
+  deleted, and it happens only after the destination confirms, so a failure
+  part way leaves two copies, never none.
+- **The transcript names paths absolutely**, the saved tool outputs under the
+  store included. A conversation resumed elsewhere works, but every saved
+  output then reads "File does not exist". `import` rewrites the source's
+  project directory and store directory to the destination's wherever they
+  are a whole path or a prefix of one (`--no-rewrite` leaves them).
+- **A share is a fork that `import` makes itself**: a new id, the directory
+  renamed, `"sessionId"` rewritten. Claude's `--fork-session` needs the
+  original on the destination to fork from — a second resumable copy of a
+  conversation another server may still be writing — and leaves the fork's
+  saved outputs pointing into the original's directory.
+
+A move within one server is a fork too, since one store cannot hold the same
+id twice. A conversation that grows while it is being copied is not renamed
+away: both copies are kept and cx says which one is behind.
 
 ## In a browser
 

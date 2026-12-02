@@ -262,4 +262,159 @@ rc=0
 on a export api --check >/dev/null 2>&1 || rc=$?
 assert_eq "$rc" 2
 
+# =============================================================================
+# cx move / cx share — the client, driving two more servers
+# =============================================================================
+
+export CX_HOME="$ROOT"
+export CX_CACHE_DIR="$TMP/cache" CX_SSHD_DIR="$TMP/ssh.d" CX_CONFIG_FILE="$TMP/no-such-config"
+mkdir -p "$CX_SSHD_DIR"
+printf 'Host web1\n' >"$CX_SSHD_DIR/web1.conf"
+printf 'Host web2\n' >"$CX_SSHD_DIR/web2.conf"
+# shellcheck source=../../lib/compat.sh
+. "$ROOT/lib/compat.sh"
+# shellcheck source=../../lib/config.sh
+. "$ROOT/lib/config.sh"
+# shellcheck source=../../lib/ui.sh
+. "$ROOT/lib/ui.sh"
+# shellcheck source=../../lib/cache.sh
+. "$ROOT/lib/cache.sh"
+cx_config_load
+# shellcheck source=../../lib/cmd/move.sh
+. "$ROOT/lib/cmd/move.sh"
+
+P1="$TMP/web1/projects/api"
+P2="$TMP/web2/home/projects/api"
+server web1 "$P1"
+server web2 "$P2"
+S1="$TMP/web1/.claude/projects/$(enc "$P1")"
+S2="$TMP/web2/.claude/projects/$(enc "$P2")"
+M1=aaaaaaaa-1111-4222-8333-444444444444
+M2=bbbbbbbb-1111-4222-8333-444444444444
+conversation "$M1" "$S1" "$P1" web1 "api@x"
+conversation "$M2" "$S1" "$P1" web1 "api@grow"
+
+# The client reaches each fake server through the agent itself. GROW makes the
+# source carry on writing right after it is exported, as if someone opened
+# the session there mid-move; OLD makes web2's agent too old.
+GROW=""
+OLD=""
+cx_agent() {
+  local h="$1"
+  shift
+  case "$1 $h" in
+    "version web2") if [ -n "$OLD" ]; then
+      printf '0.8.1\n'
+      return 0
+    fi ;;
+  esac
+  on "$h" "$@"
+  local rc=$?
+  case " $* " in
+    *" export "*" --check "*) ;;
+    *" export "*) [ -n "$GROW" ] && printf '{"type":"user"}\n' >>"$GROW" ;;
+  esac
+  return $rc
+}
+
+describe "cx move"
+
+it "moves a stopped session to the same project on another server"
+out=$(CX_ASSUME_YES=1 cmd_move web1:api@x web2: 2>"$TMP/err")
+assert_eq "$?" 0 "exits 0 ($(cat "$TMP/err"))"
+assert_contains "$out" "moved web1:api@x → web2:api@x"
+assert_ok test -f "$S2/$M1.jsonl"
+assert_contains "$(cat "$S2/$M1.jsonl")" "\"cwd\":\"$P2\""
+
+it "warns when the destination's Claude Code is older than the conversation"
+assert_contains "$(cat "$TMP/err")" "web2 runs Claude Code 2.1.300; the conversation was last written by 2.1.334"
+
+it "leaves the source with nothing to resume"
+assert_fail test -e "$S1/$M1.jsonl"
+assert_ok test -f "$S1/$M1.jsonl.cx-moved"
+assert_eq "$(jq -r '.sessions["api@x"] // "gone"' "$TMP/web1/.local/share/cx/sessions.json")" gone
+
+it "pins the same conversation id on the destination"
+assert_eq "$(jq -r '.sessions["api@x"].uuid' "$TMP/web2/.local/share/cx/sessions.json")" "$M1"
+
+it "shares it back under another label, as a fork"
+out=$(cmd_share web2:api@x web1:api@back 2>"$TMP/err")
+assert_eq "$?" 0 "exits 0 ($(cat "$TMP/err"))"
+assert_contains "$out" "shared web2:api@x → web1:api@back"
+F=$(jq -r '.sessions["api@back"].uuid' "$TMP/web1/.local/share/cx/sessions.json")
+assert_ne "$F" "$M1"
+assert_ok test -f "$S1/$F.jsonl"
+
+it "a share leaves the source as it was"
+assert_ok test -f "$S2/$M1.jsonl"
+
+it "--json says what happened"
+out=$(CX_JSON=1 cmd_share web2:api@x web1:api@json 2>/dev/null)
+assert_eq "$(printf '%s' "$out" | jq -c '[.mode, .from, .to, .forked, .retired]')" \
+  '["share","web2:api@x","web1:api@json",true,false]'
+
+it "moves within one server as a fork, since one store cannot hold the id twice"
+out=$(CX_ASSUME_YES=1 cmd_move web1:api@json web1:api@moved 2>"$TMP/err")
+assert_eq "$?" 0 "exits 0 ($(cat "$TMP/err"))"
+assert_eq "$(jq -r '.sessions["api@json"] // "gone"' "$TMP/web1/.local/share/cx/sessions.json")" gone
+assert_ok jq -e '.sessions["api@moved"].uuid' "$TMP/web1/.local/share/cx/sessions.json"
+
+describe "cx move refuses, and changes nothing"
+
+it "a running source, exit 4, with how to stop it"
+: >"$TMP/web2/live/cx-api@x"
+rc=0
+CX_ASSUME_YES=1 cmd_move web2:api@x web1:api@again >/dev/null 2>"$TMP/err" || rc=$?
+assert_eq "$rc" 4
+assert_contains "$(cat "$TMP/err")" "cx stop web2:api@x"
+assert_eq "$(jq -r '.sessions["api@again"] // "none"' "$TMP/web1/.local/share/cx/sessions.json")" none
+rm -f "$TMP/web2/live/cx-api@x"
+
+it "a project the destination does not have, exit 2, with how to make it"
+rc=0
+CX_ASSUME_YES=1 cmd_move web2:api@x web1:nosuch >/dev/null 2>"$TMP/err" || rc=$?
+assert_eq "$rc" 2
+assert_contains "$(cat "$TMP/err")" "cx new web1:nosuch"
+
+it "the same target twice, exit 3"
+rc=0
+cmd_move web2:api@x web2: >/dev/null 2>&1 || rc=$?
+assert_eq "$rc" 3
+
+it "no destination, exit 3"
+rc=0
+cmd_move web2:api@x >/dev/null 2>&1 || rc=$?
+assert_eq "$rc" 3
+
+it "an agent older than 0.9.0, with how to update it"
+OLD=1
+rc=0
+cmd_share web1:api@back web2:api@old >/dev/null 2>"$TMP/err" || rc=$?
+OLD=""
+assert_eq "$rc" 1
+assert_contains "$(cat "$TMP/err")" "cx provision web2"
+
+it "--dry-run checks both sides and touches neither"
+out=$(cmd_move --dry-run web2:api@x web1:api@dry 2>&1)
+assert_contains "$out" "would move web2:api@x → web1:api@dry"
+assert_ok test -f "$S2/$M1.jsonl"
+assert_eq "$(jq -r '.sessions["api@dry"] // "none"' "$TMP/web1/.local/share/cx/sessions.json")" none
+
+it "without -y and without a terminal, nothing is moved"
+out=$(cmd_move web2:api@x web1:api@notty </dev/null 2>&1)
+assert_contains "$out" "Left alone."
+assert_ok test -f "$S2/$M1.jsonl"
+
+describe "cx move, when the source carries on mid-move"
+
+it "keeps both copies, exit 4, and says which is behind"
+GROW="$S1/$M2.jsonl"
+rc=0
+CX_ASSUME_YES=1 cmd_move web1:api@grow web2: >/dev/null 2>"$TMP/err" || rc=$?
+GROW=""
+assert_eq "$rc" 4
+assert_ok test -f "$S1/$M2.jsonl"
+assert_ok test -f "$S2/$M2.jsonl"
+assert_contains "$(cat "$TMP/err")" "is behind"
+
 summary

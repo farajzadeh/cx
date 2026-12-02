@@ -165,6 +165,8 @@ ${C_BOLD}WORKING${C_RESET}
   rc [on|off|default <host>:<project>]    whether a project's sessions get Remote Control
   stop <target> [--all]                   end a session (--all: the project's)
   forget <target>                         drop a finished session from the lists
+  move <target> <host2>:                  move a conversation to another server
+  share <target> <host2>:                 give another server its own copy (a fork)
   find [query] [--print]                  choose any target from a menu, then act
                                           (pick is the same command)
 

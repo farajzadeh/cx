@@ -13,6 +13,18 @@ release sets both to the same number. After upgrading the client, run
 
 ## [Unreleased]
 
+### Added
+
+- **`cx move` and `cx share`: a conversation to another server.** `cx move
+  web1:api@review web2:` takes a stopped session's conversation to the same
+  project on web2, with its subagent transcripts, saved tool output and the
+  project's Claude memory, and renames web1's copy away so it is not resumed
+  there again. `cx share` gives the destination a fork instead, with its own
+  conversation id. Paths inside the conversation are rewritten to the new
+  directory (`--no-rewrite` to keep them); `--dry-run` checks both sides. The
+  project or worktree must already exist on the destination: the code moves
+  by git, as before. Needs agent 0.9.0 on both servers (`cx provision`).
+
 ## [0.8.1] - 2026-12-02
 
 ### Fixed

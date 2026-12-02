@@ -311,6 +311,7 @@ line: `-r`/`--refresh`, `--no-cache`, `--stale`, `--json`, `-y`, `--no-color`.
 | `cx chat <target>` | a conversation as JSON lines, for a program: replies, approvals, questions |
 | `cx status [--json]` | live sessions across servers |
 | `cx stop <target> [--all]` / `cx forget <target>` | end a session / drop a finished one |
+| `cx move <target> <host2>:` / `cx share …` | take a conversation to another server / give it a copy (a fork) |
 | `cx find [query] [--print]` | choose any target from a menu, then act |
 
 | Driving | |

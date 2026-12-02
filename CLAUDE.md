@@ -257,6 +257,9 @@ Claude's status files). A chat refuses a conversation tmux holds (`refused`,
 exit 4), and `open` (on creation), `ask @label`, `forget` and a second chat
 refuse one a chat holds.
 
+Across servers it is why `cx share` is a fork with its own id and `cx move`
+renames the source's copy away — see **Moving a conversation**.
+
 `cx nudge` sends the text through a tmux paste buffer (`load-buffer` from
 stdin, `paste-buffer -d`, then `C-m`) rather than as a `send-keys` argument.
 Two reasons, both practical: a multi-line prompt is impossible with `send-keys`
@@ -621,7 +624,8 @@ Create `lib/cmd/<name>.sh` defining `cmd_<name>`, source what it needs from
 automatic — `load_cmd` sources the file on demand. Then give it a line in
 each completion table (see **Shell completion**) — the command and its flags
 are invisible to TAB until you do. `resume.sh` and `shell.sh`
-are symlinks to `open.sh`; the same command in three modes. `worktree.sh` is a
+are symlinks to `open.sh`; the same command in three modes. `share.sh` is a
+symlink to `move.sh` the same way. `worktree.sh` is a
 symlink to `wt.sh` the same way, and so is `pick.sh` to `find.sh` (which is
 why `lib/cmd/pick.sh` defines `cmd_find`, not the picker — that is
 `lib/pick.sh`).

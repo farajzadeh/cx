@@ -591,6 +591,32 @@ guess.
 Its pin is what the next `cx open` resumes, so forgetting a live session would
 start a second conversation on top of the running one. `cx stop` it first.
 
+### `cx move` or `cx share` refuses
+
+- **"is running"** — the source is open in tmux, held by `cx chat`, or a
+  Claude Code process started by hand is still on it. A copy taken now would
+  be missing whatever it writes next. Stop it first.
+- **"no such project" / "no such worktree"** on the destination — cx moves the
+  conversation, not the code. Push the branch, then `cx new` or `cx wt add` it
+  there.
+- **"already holds a conversation of its own"** — that session on the
+  destination has one, and replacing its pin would hide it. `cx forget` it, or
+  move to another `@label`.
+- **"is already on this server"** — the destination has this conversation
+  somewhere else, from an earlier move or share. Use `cx share` for a copy with
+  its own id.
+- **"cannot rewrite … only letters, digits, . _ - and /"** — a directory path
+  with other characters in it. `--no-rewrite` moves it unchanged, and files the
+  conversation saved will not open from the new place.
+
+### `cx move` says both servers still have the conversation
+
+The copy arrived, but the source could not let go of its own. "Is behind"
+means the session was carried on at the source while it was being copied, so
+the destination's copy is missing those turns: keep one with `cx forget` on
+the other, and move again if it is the source you keep. Otherwise, finish by
+hand with `cx forget` on the source; its transcript stays on disk either way.
+
 ### The status bar is costing too many connections
 
 Each redraw is one SSH round trip per server. Raise the interval:
