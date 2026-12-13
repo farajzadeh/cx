@@ -13,6 +13,26 @@ release sets both to the same number. After upgrading the client, run
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-13
+
+### Fixed
+
+- **`cx peek`, `cx status` and every other reader of sessions work on a
+  server with many sessions.** Once the server's saved sessions
+  (`sessions.json`) passed about 1,600, the agent's `observe` failed with
+  "Argument list too long": Linux limits any one argument or environment
+  value to 128 KiB, and the whole list travelled as one. `cx peek` then
+  reported no sessions at all and `cx status` called the server
+  unreachable. The lists now go through temporary files. Agent change only:
+  run `cx provision --all`.
+- **A `cx chat` whose client went away mid-answer ends and lets go of its
+  conversation.** When the program at the other end disappeared (it
+  restarted, say) while Claude was still writing, the chat could wait
+  forever for its own output lock. Claude Code was ended, but the chat
+  process stayed, and `cx open` refused the conversation with "held by a cx
+  chat". The chat now waits at most 5 seconds for that lock while ending.
+  Agent change only: run `cx provision --all`.
+
 ## [0.8.1] - 2026-12-02
 
 ### Fixed
@@ -298,7 +318,8 @@ Initial release: manage servers (`cx host`), provision the agent and sign
 Claude Code in on each one, create and list projects across servers, and
 open, resume, stop and ask Claude sessions that live in tmux on the server.
 
-[Unreleased]: https://github.com/farajzadeh/cx/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/farajzadeh/cx/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/farajzadeh/cx/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/farajzadeh/cx/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/farajzadeh/cx/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/farajzadeh/cx/compare/v0.6.0...v0.7.0
