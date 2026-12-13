@@ -5296,7 +5296,15 @@ cmd_chat() {
   wait "$CHAT_INPUT_PID" 2>/dev/null
   CHAT_INPUT_PID=""
 
-  _chat_mark ended
+  # Not _chat_mark: its take has no limit, and the out lock's token may be
+  # gone for good. The output job dies holding it when the client has gone (a
+  # program that restarted: SIGPIPE in the middle of a line), or when
+  # _chat_reap kills it mid-line. An unbounded wait here kept the chat, and its
+  # claim on the conversation, alive forever. Everyone else has stopped, so
+  # wait for the token briefly, then go on regardless.
+  IFS= read -r -t 5 -n 1 _ <&7 || true
+  : >"$run/ended"
+  _chat_give 7
   _chat_sweep '{"cancel":"end"}'
 
   case "$reason" in

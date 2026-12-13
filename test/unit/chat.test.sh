@@ -509,6 +509,38 @@ chat_end
 it "lets a turn under way finish after the close, however long"
 assert_eq "$(out '.type == "result"' | wc -l | tr -d ' ')" 1
 assert_eq "$(last | jq -c '[.reason, .code]')" '["eof",0]'
+
+# The client goes away altogether (a program restarting: its end of the ssh
+# pipe closes) while Claude is still answering. The output job then dies of
+# SIGPIPE in the middle of a line, holding the out lock. The chat must still
+# end, and let go of its conversation, rather than wait for that lock forever.
+rm -f "$OUT" "$TMP/err" "$TMP/rc" "$TMP/in" "$TMP/gone" "$FAKE_LOG"
+mkfifo "$TMP/in" "$TMP/gone"
+(
+  bash "$ROOT/server/cx-agent" chat api <"$TMP/in" >"$TMP/gone" 2>"$TMP/err" &
+  printf '%s' $! >"$TMP/agent.pid"
+  wait $!
+  printf '%s' $? >"$TMP/rc"
+) &
+head -n 1 <"$TMP/gone" >"$OUT" &
+exec 3>"$TMP/in"
+send '{"type":"user","message":{"role":"user","content":"slow"}}'
+sleep 1
+chat_end
+_i=0
+while [ $_i -lt 150 ] && [ ! -e "$TMP/rc" ]; do
+  sleep 0.1
+  _i=$((_i + 1))
+done
+it "ends when its client went away in the middle of an answer"
+assert_eq "$([ -e "$TMP/rc" ] && printf ended || printf stuck)" ended
+it "...and lets go of the conversation"
+assert_eq "$(find "$CX_CHAT_DIR" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')" 0
+# A stuck agent would hold the conversation for the tests below.
+if [ ! -e "$TMP/rc" ]; then
+  kill -9 "$(cat "$TMP/agent.pid")" 2>/dev/null
+  rm -rf "${CX_CHAT_DIR:?}"/*
+fi
 unset CX_CHAT_EXIT_GRACE
 
 describe "cx-agent chat — what the client may send"
