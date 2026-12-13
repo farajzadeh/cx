@@ -168,6 +168,24 @@ assert_eq "$(cmd_observe --all --slug never-opened --tail 0 | targets)" "never-o
 it "implies --all"
 assert_eq "$(cmd_observe --unit my.app --tail 0 | targets)" "my.app"
 
+describe "observe — a server with more pins than fit in one argument"
+
+# Linux refuses to start a program when one argument or environment value is
+# over 128 KiB (MAX_ARG_STRLEN). The pins and the facts once travelled that
+# way, and past that size observe answered "no sessions" for everything.
+BIG="$TMP/big-sessions.json"
+jq '.sessions += ([range(0; 2500) | {key: ("api@old-label-\(.)"), value: {uuid: "u-old-label-\(.)-0123456789abcdef"}}] | from_entries)' \
+  "$CX_SESSIONS" >"$BIG"
+
+it "still finds the sessions of a unit"
+assert_eq "$(CX_SESSIONS="$BIG" cmd_observe --all --unit api --tail 0 2>&1 | targets)" "api,api@review"
+
+it "still answers --all"
+assert_eq "$(CX_SESSIONS="$BIG" cmd_observe --all --tail 0 2>&1 | targets)" "api,api@review,apiary,my.app"
+
+it "leaves no temporary files behind"
+assert_eq "$(find "${TMPDIR:-/tmp}" -maxdepth 1 \( -name 'cx-observe.*' -o -name 'cx-facts.*' \) -newer "$BIG" 2>/dev/null | grep -v "^$TMP\$" | wc -l | tr -d ' ')" 0
+
 describe "observe — what Claude and its hooks report"
 
 export CX_STATE_DIR="$TMP/data/state"

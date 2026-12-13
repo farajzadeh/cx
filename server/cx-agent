@@ -2247,14 +2247,37 @@ _observe_worktrees() {
 # way _session_dir_name's `tr` does it. In a UTF-8 locale awk would replace a
 # multi-byte character with one dash instead of one per byte, and a project
 # under a non-ASCII path would silently never find its transcripts.
+#
+# The lists go to awk as files, not in the environment: Linux refuses to start
+# a program when one environment value is over 128 KiB (MAX_ARG_STRLEN, fixed
+# in the kernel), and the pins of a busy server pass that. awk then failed
+# with "Argument list too long" and observe reported no sessions at all.
 _observe_resolve() {
-  _OR_SLUGS="$1" _OR_ROWS="$2" _OR_WTS="$3" _OR_CLAUDES="${4:-}" \
-    _OR_PATHS="$_OBS_PATHS" _OR_PINS="$_OBS_PINS" \
+  local d rc=0
+  d=$(mktemp -d "${TMPDIR:-/tmp}/cx-observe.XXXXXX") || return 1
+  printf '%s' "$1" >"$d/slugs" &&
+    printf '%s' "$2" >"$d/rows" &&
+    printf '%s' "$3" >"$d/wts" &&
+    printf '%s' "${4:-}" >"$d/claudes" &&
+    printf '%s' "$_OBS_PATHS" >"$d/paths" &&
+    printf '%s' "$_OBS_PINS" >"$d/pins" || {
+    rm -rf "$d"
+    return 1
+  }
+  _OR_SLUGS="$d/slugs" _OR_ROWS="$d/rows" _OR_WTS="$d/wts" _OR_CLAUDES="$d/claudes" \
+    _OR_PATHS="$d/paths" _OR_PINS="$d/pins" \
     _OR_PREFIX="$CX_TMUX_PREFIX" _OR_CLAUDE="$CX_CLAUDE_DIR" \
     LC_ALL=C awk '
     function dash(x) { return x == "" ? "-" : x }
+    # lines(NAME, L) — the lines of the file ENVIRON[NAME] names, into L.
+    function lines(name, L,    f, n, l) {
+      f = ENVIRON[name]; n = 0
+      while ((getline l < f) > 0) L[++n] = l
+      close(f)
+      return n
+    }
     function load(name, arr, keys,    n, i, L, f) {
-      n = split(ENVIRON[name], L, "\n")
+      n = lines(name, L)
       for (i = 1; i <= n; i++) {
         if (L[i] == "") continue
         split(L[i], f, "\t")
@@ -2270,7 +2293,7 @@ _observe_resolve() {
       load("_OR_ROWS", row, 0)
       # How each session was started: with hooks, with Remote Control (and
       # under what name), in which permission mode. Columns 3 to 6 of the pins.
-      np = split(ENVIRON["_OR_PINS"], PL, "\n")
+      np = lines("_OR_PINS", PL)
       for (i = 1; i <= np; i++) {
         if (PL[i] == "") continue
         split(PL[i], pf, "\t")
@@ -2282,7 +2305,7 @@ _observe_resolve() {
       # Claude processes, reachable by the conversation they hold and by the
       # tmux session they run in. The conversation is the better key: it is
       # what cx pinned. The tmux name covers a session with no pin.
-      nc = split(ENVIRON["_OR_CLAUDES"], CL, "\n")
+      nc = lines("_OR_CLAUDES", CL)
       for (i = 1; i <= nc; i++) {
         if (CL[i] == "") continue
         split(CL[i], cf, "\t")
@@ -2292,7 +2315,7 @@ _observe_resolve() {
       pre = ENVIRON["_OR_PREFIX"]
       cdir = ENVIRON["_OR_CLAUDE"]
 
-      n = split(ENVIRON["_OR_SLUGS"], S, "\n")
+      n = lines("_OR_SLUGS", S)
       for (i = 1; i <= n; i++) {
         s = S[i]
         if (s == "") continue
@@ -2337,7 +2360,9 @@ _observe_resolve() {
           ((s in hk) ? "true" : "false"), ((s in rcp) ? "true" : "false"), \
           dash(rcn[s]), dash(pm[s]), dash(br)
       }
-    }'
+    }' || rc=$?
+  rm -rf "$d"
+  return "$rc"
 }
 
 cmd_observe() {
@@ -2578,8 +2603,15 @@ EOF
 
   # One jq for the whole answer. Messages arrive on stdin rather than as an
   # --arg: a single argument is capped at 128 KB on Linux, and a --tail 8 over
-  # a busy server gets close to that.
-  printf '%s' "$msgs" | jq -Rnc --arg facts "$facts" --argjson tail_n "$tail_n" \
+  # a busy server gets close to that. The facts go in a file, for the same
+  # reason: --all covers every session ever pinned, a line each.
+  local ff rc=0
+  ff=$(mktemp "${TMPDIR:-/tmp}/cx-facts.XXXXXX") || return 1
+  printf '%s' "$facts" >"$ff" || {
+    rm -f "$ff"
+    return 1
+  }
+  printf '%s' "$msgs" | jq -Rnc --rawfile facts "$ff" --argjson tail_n "$tail_n" \
     --arg host "$(hostname 2>/dev/null || printf 'unknown')" \
     --argjson now "$(date +%s)" '
     def cell: if . == "" then null else . end;
@@ -2670,7 +2702,9 @@ EOF
               last: ($m | last),
               tail: (if $tail_n <= 0 then [] else $m[-$tail_n:] end)
             }))
-      }'
+      }' || rc=$?
+  rm -f "$ff"
+  return "$rc"
 }
 
 # ---------------------------------------------------------------------------
