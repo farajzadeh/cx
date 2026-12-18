@@ -112,7 +112,7 @@ EOF
 # user's setting and because a pure function is the only part of this that a
 # unit test can pin.
 _peek_rows() {
-  local host="$1" file="$2" now="$3" h target state attached quiet age modes mode
+  local host="$1" file="$2" now="$3" h target state attached quiet age modes
 
   # MODE, per target, from the same payload in one jq: how the session was
   # started, as cx status shows it. Joined by target rather than by position,
@@ -125,19 +125,45 @@ _peek_rows() {
          ] | join("+") | if . == "" then "—" else . end)
       ] | @tsv' "$file" 2>/dev/null) || modes=""
 
+  # Nothing below may fork once per session: with 1,600 saved sessions on a
+  # server, a $(...) or an awk per row was most of a 20-second cx peek. The
+  # age goes through a file instead of a command substitution, and MODE is
+  # joined in one awk at the end.
+  local af mf who agecol rc=0
+  af=$(mktemp "${TMPDIR:-/tmp}/cx-age.XXXXXX") || return 1
+  mf=$(mktemp "${TMPDIR:-/tmp}/cx-modes.XXXXXX") || {
+    rm -f "$af"
+    return 1
+  }
+  # A file, not the environment: a line per session would pass the 128 KiB
+  # limit on one environment value, as observe's lists once did.
+  printf '%s\n' "$modes" >"$mf"
   cx_activity_rows "$host" "$file" "$now" |
     while IFS='	' read -r h target state attached quiet age; do
       # cx_activity_rows writes "-" for an absent number rather than an empty
       # column, so that a blank field cannot shift every later one left.
       [ "$quiet" = - ] && quiet=""
       [ "$age" = - ] && age=""
-      mode=$(printf '%s\n' "$modes" | awk -F'\t' -v t="$target" '$1 == t { print $2; exit }')
+      who='—'
+      [ "$attached" = true ] && who=you
+      _peek_age "$quiet" "$age" "$state" >"$af"
+      agecol=""
+      IFS= read -r agecol <"$af" || :
 
-      printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$h" "$target" "$state" "${mode:-—}" \
-        "$([ "$attached" = true ] && printf 'you' || printf '—')" \
-        "$(_peek_age "$quiet" "$age" "$state")"
-    done
+      printf '%s\t%s\t%s\t%s\t%s\n' "$h" "$target" "$state" "$who" "$agecol"
+    done |
+    awk -F'\t' -v OFS='\t' '
+      # Not FNR == NR: an empty modes file would make every row look like one.
+      FILENAME == ARGV[1] {
+        if (!($1 in M)) M[$1] = $2
+        next
+      }
+      {
+        m = ($2 in M && M[$2] != "") ? M[$2] : "—"
+        print $1, $2, $3, m, $4, $5
+      }' "$mf" - || rc=$?
+  rm -f "$af" "$mf"
+  return "$rc"
 }
 
 # _peek_age QUIET AGE STATE — the "for how long" column.
@@ -383,40 +409,44 @@ EOF
 # driver makes on every pass.
 _peek_json() {
   local hosts="$1" tmp="$2" now="$3" only="${4:-}" h safe
-  local rows host target state attached quiet age steer joined
+  local rows host target state attached quiet age steer
   {
     for h in $hosts; do
       safe=$(cx_sanitize "$h")
       [ -s "$tmp/$safe.json" ] || continue
       jq -e . "$tmp/$safe.json" >/dev/null 2>&1 || continue
 
-      joined=""
       rows=$(cx_activity_rows "$h" "$tmp/$safe.json" "$now")
-      while IFS='	' read -r host target state attached quiet age; do
-        [ -n "$target" ] || continue
-        steer=false
-        cx_activity_is_steerable "$state" && steer=true
-        joined="$joined$target	$state	$steer	$quiet	$age
-"
-      done <<EOF
+      # The observe answer on its first line, then one row per session, all
+      # on stdin. Built up in a variable and handed over as --arg, the rows
+      # cost bash a copy of the whole string per session (seconds, with 1,600
+      # sessions) and would one day pass the 128 KiB limit on one argument.
+      {
+        jq -c . "$tmp/$safe.json"
+        while IFS='	' read -r host target state attached quiet age; do
+          [ -n "$target" ] || continue
+          steer=false
+          cx_activity_is_steerable "$state" && steer=true
+          printf '%s\t%s\t%s\t%s\t%s\n' "$target" "$state" "$steer" "$quiet" "$age"
+        done <<EOF
 $rows
 EOF
-
-      jq -c --arg h "$h" --arg only "$only" --arg rows "$joined" '
-        ($rows
-         | split("\n")
-         | map(select(length > 0) | split("\t"))
-         | map({key: .[0], value: {
-             state:     .[1],
-             steerable: (.[2] == "true"),
-             quiet:     (if .[3] == "-" then null else (.[3] | tonumber) end),
-             age:       (if .[4] == "-" then null else (.[4] | tonumber) end)
-           }})
-         | from_entries) as $r
-        | .sessions[]?
+      } | jq -nRc --arg h "$h" --arg only "$only" '
+        (input | fromjson) as $obs
+        | ([inputs
+            | select(length > 0)
+            | split("\t")
+            | {key: .[0], value: {
+                state:     .[1],
+                steerable: (.[2] == "true"),
+                quiet:     (if .[3] == "-" then null else (.[3] | tonumber) end),
+                age:       (if .[4] == "-" then null else (.[4] | tonumber) end)
+              }}]
+           | from_entries) as $r
+        | $obs.sessions[]?
         | select($only == "" or .target == $only or (.target | startswith($only + "@")))
         | . + {host: $h} + ($r[.target] // {state: "unknown", steerable: false, quiet: null, age: null})
-        ' "$tmp/$safe.json" 2>/dev/null
+        ' 2>/dev/null
     done
   } | jq -sc --argjson now "$now" --argjson grace "$CX_IDLE_GRACE" \
     '{observed_at: $now, idle_grace: $grace, sessions: .}'

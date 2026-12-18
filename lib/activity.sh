@@ -312,7 +312,12 @@ cx_activity_color() {
 cx_activity_rows() {
   local host="$1" file="$2" now="$3"
   local target alive shell attached uuid present last_role last_stop mtime created
-  local cstatus ckind event hooked chat quiet age state
+  local cstatus ckind event hooked chat quiet age state sf
+
+  # The state is written to a file and read back rather than taken with
+  # $(...): a command substitution forks, once per session, and on a server
+  # with 1,600 saved sessions those forks were most of a 20-second cx peek.
+  sf=$(mktemp "${TMPDIR:-/tmp}/cx-state.XXXXXX") || return 1
 
   # Every field is emitted with a "-" placeholder when it is absent, and the
   # placeholder is not decoration. TAB IS IFS WHITESPACE: with IFS set to it,
@@ -341,8 +346,10 @@ cx_activity_rows() {
     [ "$mtime" != - ] && quiet=$((now - mtime))
     [ "$created" != - ] && age=$((now - created))
 
-    state=$(cx_activity_state "$alive" "$shell" "$uuid" "$present" \
-      "$last_role" "$last_stop" "$quiet" "$cstatus" "$ckind" "$event" "$hooked" "$chat")
+    cx_activity_state "$alive" "$shell" "$uuid" "$present" \
+      "$last_role" "$last_stop" "$quiet" "$cstatus" "$ckind" "$event" "$hooked" "$chat" >"$sf"
+    state=""
+    IFS= read -r state <"$sf" || :
 
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
       "$host" "$target" "$state" "$attached" "${quiet:--}" "${age:--}"
@@ -374,4 +381,5 @@ $(jq -r '
         (.chat.pending       | f)
       ] | @tsv' "$file" 2>/dev/null)
 EOF
+  rm -f "$sf"
 }
