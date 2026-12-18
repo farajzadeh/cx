@@ -19,8 +19,30 @@
 # shellcheck source=../pick.sh
 . "$CX_HOME/lib/pick.sh"
 
+# _nudge_key KEY — press one key in the resolved target's session. No state
+# check and no attached check: a key is how a session that is blocked, or
+# working, is answered or stopped from somewhere else.
+_nudge_key() {
+  local out="" opts sent
+  cx_target_args
+  opts=$(cx_ssh_opts)
+  # shellcheck disable=SC2086
+  out=$(ssh $opts "$CX_T_HOST" \
+    "$CX_AGENT_PATH$(cx_remote_quote nudge "$CX_T_PROJECT" \
+      "${CX_T_ARGS[@]+"${CX_T_ARGS[@]}"}" --force --key "$1")" </dev/null) || return $?
+  sent=$(printf '%s' "$out" | jq -r '.sent' 2>/dev/null) || sent=""
+  if [ "${CX_JSON:-0}" = 1 ]; then
+    printf '%s\n' "$out"
+  elif [ "$sent" = true ]; then
+    say "  $(ok_mark) pressed $1 in $(cx_target_str)"
+  else
+    warn "$(cx_target_str) is not running"
+  fi
+  [ "$sent" = true ]
+}
+
 cmd_nudge() {
-  local target="" prompt="" force=0
+  local target="" prompt="" force=0 key=""
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -31,6 +53,10 @@ ${C_BOLD}cx nudge${C_RESET} — send a prompt to a session that is already runni
   cx nudge <target> "what to do next"
   echo "what to do next" | cx nudge <target>
   cx nudge <target> --force "..."     send it even if the session is busy
+  cx nudge <target> --key enter       press Enter in it: accept what a
+                                      permission prompt has selected
+  cx nudge <target> --key escape      press Esc: refuse a permission prompt,
+                                      or interrupt the turn
   cx nudge                            at a terminal: choose a live session,
                                       then type the prompt
 
@@ -46,6 +72,9 @@ Nudge declines, without erroring, when the session is not ready for input:
   ${C_RED}dead${C_RESET}      Claude has exited — restart it with cx open -d
   attached  you have it open; cx will not type over your shoulder
 
+${C_BOLD}--key${C_RESET} is always sent, whatever the state: it is for answering a session
+that is blocked, or stopping one that is working, from somewhere else.
+
 ${C_BOLD}--force${C_RESET} overrides all of those. It is the right call for "stop what you are
 doing and do this instead"; it is the wrong call in a loop.
 
@@ -58,6 +87,17 @@ EOF
         return 0
         ;;
       --force) force=1 ;;
+      --key)
+        shift
+        key="${1:-}"
+        case "$key" in
+          enter | escape) ;;
+          *)
+            err "unknown key: ${key:-(none)} (enter, escape)"
+            return 3
+            ;;
+        esac
+        ;;
       -*)
         err "unknown option: $1"
         return 3
@@ -79,6 +119,11 @@ EOF
   fi
 
   cx_target_resolve "$target" || return $?
+
+  if [ -n "$key" ]; then
+    _nudge_key "$key"
+    return $?
+  fi
 
   if [ -z "$prompt" ]; then
     if [ -t 0 ]; then

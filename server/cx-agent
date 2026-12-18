@@ -4470,10 +4470,18 @@ _nudge_declined() {
 }
 
 cmd_nudge() {
-  local name="" wt="" label="" force=0 prompt="" given=0
+  local name="" wt="" label="" force=0 prompt="" given=0 key=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --force) force=1 ;;
+      # One key instead of a prompt: enter accepts the choice a permission
+      # prompt has selected (Yes), escape refuses it, or interrupts a turn.
+      # For a program steering a session that is also open in a terminal,
+      # which is why it is always sent, attached or not, busy or not.
+      --key)
+        shift
+        key="${1:-}"
+        ;;
       # The prompt as an argument, for a driver pass inside claude -p, which may
       # run the agent and nothing else and so cannot pipe into it. Nothing
       # crosses a wire this way: the client still sends prompts on stdin, which
@@ -4497,7 +4505,7 @@ cmd_nudge() {
     shift
   done
 
-  [ -n "$name" ] || die "usage: cx-agent nudge <name> [--worktree W] [--session L] [--force]  (prompt on stdin, or --text)" 3
+  [ -n "$name" ] || die "usage: cx-agent nudge <name> [--worktree W] [--session L] [--force] [--key enter|escape]  (prompt on stdin, or --text)" 3
   have tmux || die "tmux is not installed on this server" 1
   if [ -n "$wt" ]; then _validate_label "worktree name" "$wt"; fi
   if [ -n "$label" ]; then _validate_label "session label" "$label"; fi
@@ -4509,13 +4517,27 @@ cmd_nudge() {
   tname=$(_tmux_name "$slug")
   pane="=$tname:"
 
-  [ "$given" = 1 ] || prompt=$(cat)
-  [ -n "$prompt" ] || die "empty prompt" 3
-
   if ! _tmux_has "$tname"; then
     _nudge_declined "$slug" dead
     return 0
   fi
+
+  if [ -n "$key" ]; then
+    local tkey
+    case "$key" in
+      enter) tkey=Enter ;;
+      escape) tkey=Escape ;;
+      *) die "unknown key: $key (enter, escape)" 3 ;;
+    esac
+    tmux send-keys -t "$pane" "$tkey" 2>/dev/null ||
+      die "could not send $key to $slug" 1
+    jq -nc --arg target "$slug" --arg tmux "$tname" --arg key "$key" \
+      '{target: $target, tmux: $tmux, sent: true, key: $key}'
+    return 0
+  fi
+
+  [ "$given" = 1 ] || prompt=$(cat)
+  [ -n "$prompt" ] || die "empty prompt" 3
 
   # Never type into a pane somebody is looking at. The client decides the
   # busy/blocked cases from the transcript, because those depend on a

@@ -13,6 +13,14 @@ release sets both to the same number. After upgrading the client, run
 
 ## [Unreleased]
 
+### Added
+
+- `cx nudge <target> --key enter|escape` presses one key in a session's
+  terminal: Enter takes the choice a permission prompt has selected,
+  Escape refuses it or interrupts Claude. It is always sent, whatever the
+  session's state, so another program (cx Studio's chat on a terminal
+  session) can answer prompts there.
+
 ## [0.8.5] - 2026-12-18
 
 ### Fixed
