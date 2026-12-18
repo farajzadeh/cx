@@ -13,6 +13,18 @@ release sets both to the same number. After upgrading the client, run
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-18
+
+### Fixed
+
+- **`cx peek` is fast on a server with many sessions.** The client worked
+  out each session's state, and built each row of its table, by starting
+  several small processes per session, and it built its JSON answer by
+  appending to a shell variable that bash copies whole on every line. With
+  1,641 saved sessions one `cx peek` used about 27 seconds of CPU; it now
+  uses about 3.5, with the same output. Client change only: update the
+  client (the agent is unchanged from 0.8.3 apart from its version).
+
 ## [0.8.3] - 2026-12-18
 
 ### Fixed
@@ -331,7 +343,8 @@ Initial release: manage servers (`cx host`), provision the agent and sign
 Claude Code in on each one, create and list projects across servers, and
 open, resume, stop and ask Claude sessions that live in tmux on the server.
 
-[Unreleased]: https://github.com/farajzadeh/cx/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/farajzadeh/cx/compare/v0.8.4...HEAD
+[0.8.4]: https://github.com/farajzadeh/cx/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/farajzadeh/cx/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/farajzadeh/cx/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/farajzadeh/cx/compare/v0.8.0...v0.8.1
