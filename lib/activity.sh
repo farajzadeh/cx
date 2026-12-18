@@ -346,10 +346,19 @@ cx_activity_rows() {
     [ "$mtime" != - ] && quiet=$((now - mtime))
     [ "$created" != - ] && age=$((now - created))
 
-    cx_activity_state "$alive" "$shell" "$uuid" "$present" \
-      "$last_role" "$last_stop" "$quiet" "$cstatus" "$ckind" "$event" "$hooked" "$chat" >"$sf"
-    state=""
-    IFS= read -r state <"$sf" || :
+    # Most sessions on a long-lived server are over: not running, no chat
+    # holding them, not a background Claude. cx_activity_state calls every
+    # one of those `dead` before it looks at anything else, so say so here
+    # without the call and the file round trip, which over 1,600 sessions
+    # was most of the loop. Anything else goes to the classifier.
+    if [ "$alive" != true ] && [ -z "$chat" ] && [ "$ckind" != bg ]; then
+      state=dead
+    else
+      cx_activity_state "$alive" "$shell" "$uuid" "$present" \
+        "$last_role" "$last_stop" "$quiet" "$cstatus" "$ckind" "$event" "$hooked" "$chat" >"$sf"
+      state=""
+      IFS= read -r state <"$sf" || :
+    fi
 
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
       "$host" "$target" "$state" "$attached" "${quiet:--}" "${age:--}"

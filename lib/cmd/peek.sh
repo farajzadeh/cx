@@ -104,6 +104,22 @@ EOF
   printf '%s\n' "$hosts"
 }
 
+# _peek_activity HOST FILE NOW — cx_activity_rows for one host's payload,
+# worked out once. Both the table rows (which also refresh the tab icons'
+# cache) and --json read it, and on a server with 1,600 saved sessions each
+# pass was about two seconds. Kept beside the payload, in peek's temporary
+# directory, which goes when peek does.
+_peek_activity() {
+  local f="$2.rows"
+  if [ ! -f "$f" ]; then
+    cx_activity_rows "$1" "$2" "$3" >"$f" || {
+      rm -f "$f"
+      return 1
+    }
+  fi
+  cat "$f"
+}
+
 # _peek_rows HOST FILE NOW — one display row per session in a host's payload.
 #
 # The classification itself is cx_activity_rows in lib/activity.sh, shared with
@@ -138,7 +154,7 @@ _peek_rows() {
   # A file, not the environment: a line per session would pass the 128 KiB
   # limit on one environment value, as observe's lists once did.
   printf '%s\n' "$modes" >"$mf"
-  cx_activity_rows "$host" "$file" "$now" |
+  _peek_activity "$host" "$file" "$now" |
     while IFS='	' read -r h target state attached quiet age; do
       # cx_activity_rows writes "-" for an absent number rather than an empty
       # column, so that a blank field cannot shift every later one left.
@@ -146,9 +162,14 @@ _peek_rows() {
       [ "$age" = - ] && age=""
       who='—'
       [ "$attached" = true ] && who=you
-      _peek_age "$quiet" "$age" "$state" >"$af"
-      agecol=""
-      IFS= read -r agecol <"$af" || :
+      # A dead session has no age to show (see _peek_age), and it is most
+      # of them: no call and no file round trip for it.
+      agecol='—'
+      if [ "$state" != dead ]; then
+        _peek_age "$quiet" "$age" "$state" >"$af"
+        agecol=""
+        IFS= read -r agecol <"$af" || :
+      fi
 
       printf '%s\t%s\t%s\t%s\t%s\n' "$h" "$target" "$state" "$who" "$agecol"
     done |
@@ -416,7 +437,7 @@ _peek_json() {
       [ -s "$tmp/$safe.json" ] || continue
       jq -e . "$tmp/$safe.json" >/dev/null 2>&1 || continue
 
-      rows=$(cx_activity_rows "$h" "$tmp/$safe.json" "$now")
+      rows=$(_peek_activity "$h" "$tmp/$safe.json" "$now")
       # The observe answer on its first line, then one row per session, all
       # on stdin. Built up in a variable and handed over as --arg, the rows
       # cost bash a copy of the whole string per session (seconds, with 1,600
