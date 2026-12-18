@@ -16,10 +16,14 @@
 # shellcheck source=../target.sh
 . "$CX_HOME/lib/target.sh"
 
-# The agent version that has `usage`. One place, next to the feature it gates.
+# The agent versions that have `usage`, and its week by session with
+# --warn-at. One place, next to the features they gate.
 CX_USAGE_MIN_AGENT=0.7.0
+CX_USAGE_WEEK_MIN_AGENT=0.9.0
 
-# _usage_fetch HOSTS DAYS DIR — one agent call per host, in parallel, into DIR.
+# _usage_fetch HOSTS DAYS DIR [WARN] — one agent call per host, in parallel,
+# into DIR. WARN, when given, is passed on as --warn-at, which only an agent
+# with the week by session takes.
 #
 # Each host leaves either HOST.json (the agent's answer) or HOST.err (one line
 # saying why not). The version is asked first so an agent that predates usage
@@ -27,10 +31,11 @@ CX_USAGE_MIN_AGENT=0.7.0
 # about re-provisioning. ssh exits 255 when it cannot connect at all, which is
 # how unreachable is told apart from an agent that is not installed.
 _usage_fetch() {
-  local hosts="$1" days="$2" dir="$3" h safe
+  local hosts="$1" days="$2" dir="$3" warn="${4:-}" h safe
   for h in $hosts; do
     safe=$(cx_sanitize "$h")
     (
+      extra=()
       rc=0
       ver=$(cx_agent "$h" version 2>/dev/null) || rc=$?
       if [ -z "$ver" ]; then
@@ -46,8 +51,16 @@ _usage_fetch() {
           "$ver" "$CX_USAGE_MIN_AGENT" >"$dir/$safe.err"
         exit 0
       fi
+      if [ -n "$warn" ]; then
+        if ! cx_agent_supports "$h" "cx usage --warn-at" "$CX_USAGE_WEEK_MIN_AGENT" "$ver" 2>/dev/null; then
+          printf 'the cx agent is too old for cx usage --warn-at (it reports %s; this needs %s)\n' \
+            "$ver" "$CX_USAGE_WEEK_MIN_AGENT" >"$dir/$safe.err"
+          exit 0
+        fi
+        extra=(--warn-at "$warn")
+      fi
       rc=0
-      cx_agent "$h" usage --days "$days" >"$dir/$safe.json" 2>/dev/null || rc=$?
+      cx_agent "$h" usage --days "$days" ${extra[@]+"${extra[@]}"} >"$dir/$safe.json" 2>/dev/null || rc=$?
       if [ "$rc" != 0 ] || ! jq -e 'type == "object"' "$dir/$safe.json" >/dev/null 2>&1; then
         rm -f "$dir/$safe.json"
         if [ "$rc" = 255 ]; then
@@ -74,7 +87,7 @@ _usage_json() {
       else
         jq -nc --arg h "$h" --arg e "$(cat "$dir/$safe.err" 2>/dev/null || printf 'no answer')" \
           '{host: $h, ok: false, error: $e, observed_at: null, since: null,
-            limits: null, days: null, projects: null}'
+            limits: null, week: null, days: null, projects: null}'
       fi
     done
   } | jq -sc --argjson now "$(cx_now)" --argjson days "$days" \
@@ -143,10 +156,53 @@ _usage_show() {
       printf '%s\n' "$rows"
     } | cx_table | sed 's/^/  /'
   fi
+  _usage_show_week "$f" "$now"
+}
+
+# The week's heading: the window, and how much of the weekly limit the account
+# had used by the last reading — or why that is not known.
+_USAGE_WEEK_LINE_JQ='
+  .week as $w
+  | ((try ($w.start | strflocaltime("%a %d %b %H:%M")) catch ($w.start | todate))
+    + " to " + (try ($w.end | strflocaltime("%a %d %b %H:%M")) catch ($w.end | todate))) as $span
+  | "this week, " + $span + ": "
+    + (if $w.pct != null then "\($w.pct + 0.5 | floor)% of the weekly limit used"
+       elif $w.source == "rolling" then "the weekly limit has not been reported yet (last seven days shown)"
+       else "the weekly limit has not been reported since it reset" end)
+    + (if $w.warn_at == null then "" else " · warns at \($w.warn_at)% of the week" end)'
+
+# _usage_show_week FILE NOW — the week by session, the biggest first. WEEK is
+# the estimated share of the account's weekly limit; THIS SERVER, the share of
+# what this server's sessions used this week, which is known even when the
+# limit is not. An agent without the week leaves the table out.
+_usage_show_week() {
+  local f="$1" now="$2" rows more
+  jq -e '.week | type == "object"' "$f" >/dev/null 2>&1 || return 0
+  say ""
+  say "  $(jq -r --argjson now "$now" "$_USAGE_WEEK_LINE_JQ" "$f" 2>/dev/null)"
+  rows=$(jq -r "$_USAGE_DEFS"'
+    def pc: if . == null then "-" else (. * 10 | round / 10 | tostring) + "%" end;
+    .week.warn_at as $wa
+    | .week.sessions[:10][]?
+    | [(.name // ((.project // "(no project)") + " " + (.session | .[0:8]))),
+       (if .share_pct == null then "-" else "≈" + (.share_pct | pc) end),
+       (.part * 100 | pc), (fresh | tok), (.messages | tostring),
+       (if .warn then "! over \($wa)%" else "" end)] | @tsv' \
+    "$f" 2>/dev/null) || rows=""
+  if [ -z "$rows" ]; then
+    note "  No Claude messages this week."
+    return 0
+  fi
+  {
+    printf 'SESSION\tWEEK\tTHIS SERVER\tNEW TOKENS\tMESSAGES\t\n'
+    printf '%s\n' "$rows"
+  } | cx_table | sed 's/^/  /'
+  more=$(jq -r '.week.sessions | length - 10' "$f" 2>/dev/null) || more=0
+  case "$more" in '' | *[!0-9]* | 0) ;; *) note "  and $more more: cx usage --json" ;; esac
 }
 
 cmd_usage() {
-  local hosts="" days=30 h
+  local hosts="" days=30 warn="" h
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -157,6 +213,7 @@ ${C_BOLD}cx usage${C_RESET} — how much of Claude each server's account has use
   cx usage                      every server
   cx usage <host>...            just these
   cx usage --days N             tokens over the last N days (1-90, default 30)
+  cx usage --warn-at PCT        flag sessions past PCT% of the week (off: never)
   cx usage --json               the same, for a program
 
 Each server is signed in to its own Claude account, so this is per server:
@@ -166,6 +223,17 @@ Each server is signed in to its own Claude account, so this is per server:
            screen — with when they reset and how old the reading is
   ${C_BOLD}tokens${C_RESET}   per day and per project, counted from Claude's transcripts on
            the server; subagents included, each message once
+  ${C_BOLD}week${C_RESET}     each session's part of the account's current weekly window,
+           its subagents included. Claude reports only the account's share
+           of its weekly limit, so a session's share (WEEK) is an estimate:
+           the account's share, split by what each session's tokens would
+           cost at list prices, which weighs an Opus token above a Haiku
+           one. THIS SERVER is the same split without the limit, known even
+           when Claude has not reported the limit since it reset.
+
+--warn-at only flags: a session past the level is marked here, in --json
+("warn") and in Studio. Nothing is ever stopped. The level is kept on the
+server, so every client sees the same one.
 
 Days are UTC dates. NEW TOKENS is input, output and cache writes; cache reads
 (the conversation so far, re-read on every step) are shown apart.
@@ -175,7 +243,8 @@ down on the server by itself. The first run on a server reads every transcript
 of the window, which takes a while on a busy one; the agent remembers what it
 has read, so later runs read only what is new.
 
-Needs agent $CX_USAGE_MIN_AGENT or newer: cx provision <host>.
+Needs agent $CX_USAGE_MIN_AGENT or newer, and $CX_USAGE_WEEK_MIN_AGENT for the week:
+cx provision <host>.
 
 Related: cx peek (what each session is doing), cx bar --setup (limits in tmux)
 EOF
@@ -187,6 +256,14 @@ EOF
           return 3
         }
         days="$2"
+        shift
+        ;;
+      --warn-at)
+        [ $# -ge 2 ] || {
+          err "--warn-at needs a percentage, or off"
+          return 3
+        }
+        warn="$2"
         shift
         ;;
       -*)
@@ -209,6 +286,20 @@ EOF
     err "--days wants a number from 1 to 90"
     return 3
   fi
+  case "$warn" in
+    '' | off) ;;
+    *[!0-9]* | ????*)
+      err "--warn-at wants a percentage from 1 to 100, or off"
+      return 3
+      ;;
+    *)
+      if [ "$((10#$warn))" -lt 1 ] || [ "$((10#$warn))" -gt 100 ]; then
+        err "--warn-at wants a percentage from 1 to 100, or off"
+        return 3
+      fi
+      warn=$((10#$warn))
+      ;;
+  esac
 
   if [ -n "$hosts" ]; then
     for h in $hosts; do
@@ -240,7 +331,7 @@ EOF
   local tmp
   tmp=$(cx_mktempdir)
   cx_spinner_start "reading usage"
-  _usage_fetch "$hosts" "$days" "$tmp"
+  _usage_fetch "$hosts" "$days" "$tmp" "$warn"
   cx_spinner_stop
 
   if [ "${CX_JSON:-0}" = 1 ]; then

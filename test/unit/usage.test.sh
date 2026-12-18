@@ -160,13 +160,13 @@ INC=$(usage --days 30)
 rm -rf "$CX_USAGE_DIR"
 FULL=$(usage --days 30)
 it "reads only what was appended, and agrees with a run from nothing"
-assert_eq "$(printf '%s' "$INC" | jq -c 'del(.observed_at)')" "$(printf '%s' "$FULL" | jq -c 'del(.observed_at)')"
+assert_eq "$(printf '%s' "$INC" | jq -c 'del(.observed_at, .week.start, .week.end)')" "$(printf '%s' "$FULL" | jq -c 'del(.observed_at, .week.start, .week.end)')"
 
 it "including a later line of a message it had already counted"
 assert_eq "$(printf '%s' "$INC" | jq -c --arg d "$TODAY" '.days[] | select(.date == $d) | [.input, .output, .messages]')" '[1174,1066,9]'
 
 it "and the same again from what it kept (invariant 4)"
-assert_eq "$(usage --days 30 | jq -c 'del(.observed_at)')" "$(printf '%s' "$FULL" | jq -c 'del(.observed_at)')"
+assert_eq "$(usage --days 30 | jq -c 'del(.observed_at, .week.start, .week.end)')" "$(printf '%s' "$FULL" | jq -c 'del(.observed_at, .week.start, .week.end)')"
 
 : >"$D_API/s2.jsonl"
 it "starts a transcript over when it is smaller than what was read"
@@ -236,6 +236,95 @@ assert_eq "$(usage | jq -c '.limits.five_hour')" "null"
 it "and a window that has reset since, as it was: the caller decides"
 assert_eq "$(usage | jq -c '[.limits.seven_day.pct, .limits.seven_day.resets_at]')" "[57,$((NOW - 60))]"
 
+describe "cx-agent usage — the week, by session"
+
+# A store of its own, so the counts above stay as they are.
+W="$TMP/wk"
+mkdir -p "$W/claude/projects/-p-api/sA/subagents" "$W/state"
+wk() {
+  CX_CLAUDE_DIR="$W/claude" CX_USAGE_DIR="$W/usage" CX_SESSIONS="$W/sessions.json" \
+    CX_CLAUDE_JSON="$W/claude.json" CX_STATE_DIR="$W/state" CX_USAGE_WARN="$W/warn" \
+    "$AGENT" usage "$@" 2>/dev/null
+}
+# msgm ID TIME MODEL IN OUT — one assistant line at TIME (unix seconds).
+msgm() {
+  printf '{"type":"assistant","timestamp":"%s.000Z","message":{"model":"%s","id":"%s","usage":{"input_tokens":%s,"output_tokens":%s,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}},"uuid":"u-%s"}\n' \
+    "$(jq -rn --argjson t "$2" '$t | todate | .[0:19]')" "$3" "$1" "$4" "$5" "$1"
+}
+msgm k1 $((NOW - 3600)) claude-opus-5-5 1000 1000 >"$W/claude/projects/-p-api/sA.jsonl"
+msgm k2 $((NOW - 3000)) claude-opus-5-5 0 500 >"$W/claude/projects/-p-api/sA/subagents/agent-x.jsonl"
+msgm k3 $((NOW - 3600)) claude-haiku-5-5 1000 1000 >"$W/claude/projects/-p-api/sB.jsonl"
+msgm k4 $((NOW - 9 * 86400)) claude-opus-5-5 1000 1000 >"$W/claude/projects/-p-api/sC.jsonl"
+printf '{"version":1,"sessions":{"api":{"uuid":"sA"}}}\n' >"$W/sessions.json"
+cat >"$W/claude.json" <<EOF
+{"cachedUsageUtilization":{"fetchedAtMs":$(((NOW - 60) * 1000)),
+  "utilization":{"seven_day":{"utilization":40,"resets_at":"$(iso $((NOW + 172800)))"}}}}
+EOF
+WK=$(wk)
+
+it "takes the week as the seven days before the weekly limit resets"
+assert_eq "$(printf '%s' "$WK" | jq -c '.week | [.start, .end, .source, .pct]')" \
+  "[$((NOW + 172800 - 604800)),$((NOW + 172800)),\"limits\",40]"
+
+it "lists each conversation once, its subagents with it, the costliest first"
+assert_eq "$(printf '%s' "$WK" | jq -c '[.week.sessions[] | [.session, .messages, .output]]')" '[["sA",2,1500],["sB",1,1000]]'
+
+it "names a conversation by the cx session it is"
+assert_eq "$(printf '%s' "$WK" | jq -c '[.week.sessions[] | .name]')" '["api",null]'
+
+it "weighs tokens by what the model costs, so Haiku counts for less than Opus"
+assert_eq "$(printf '%s' "$WK" | jq -c '[.week.sessions[] | .part]')" '[0.9827,0.0173]'
+
+it "and splits the account's share of the week by that weight"
+assert_eq "$(printf '%s' "$WK" | jq -c '[.week.sessions[] | .share_pct]')" '[39.3,0.7]'
+
+it "lists the models a session used"
+assert_eq "$(printf '%s' "$WK" | jq -c '.week.sessions[0].models')" '["claude-opus-5-5"]'
+
+it "leaves out of the week what was sent before it, but not out of the days"
+assert_not_contains "$(printf '%s' "$WK" | jq -c '[.week.sessions[].session]')" "sC"
+assert_eq "$(printf '%s' "$WK" | jq '[.days[].messages] | add')" "4"
+
+it "flags nothing until a level is set"
+assert_eq "$(printf '%s' "$WK" | jq -c '[.week.warn_at, [.week.sessions[].warn]]')" '[null,[false,false]]'
+
+it "flags a session past the level set with --warn-at, and keeps the level"
+assert_eq "$(wk --warn-at 30 | jq -c '[.week.warn_at, [.week.sessions[].warn]]')" '[30,[true,false]]'
+assert_eq "$(wk | jq -c '.week.warn_at')" "30"
+
+it "and clears it with off"
+assert_eq "$(wk --warn-at off | jq -c '.week.warn_at')" "null"
+
+it "refuses a level it does not take"
+for v in 0 101 ten 5% ""; do
+  rc=0
+  wk --warn-at "$v" >/dev/null || rc=$?
+  assert_eq "$v:$rc" "$v:3"
+done
+
+cat >"$W/claude.json" <<EOF
+{"cachedUsageUtilization":{"fetchedAtMs":$(((NOW - 86400) * 1000)),
+  "utilization":{"seven_day":{"utilization":95,"resets_at":"$(iso $((NOW - 3600)))"}}}}
+EOF
+it "moves on by a week when the reset has passed, and then knows no share"
+assert_eq "$(wk | jq -c '.week | [.end, .source, .pct, [.sessions[].share_pct]]')" \
+  "[$((NOW - 3600 + 604800)),\"limits\",null,[null,null]]"
+
+it "but still splits the week between the sessions"
+assert_eq "$(wk | jq -c '[.week.sessions[].part]')" '[0.9827,0.0173]'
+
+printf '{}\n' >"$W/claude.json"
+it "takes the last seven days when Claude has reported no limit"
+assert_eq "$(wk | jq -c '.week | [.end - .start, .source, .pct]')" '[604800,"rolling",null]'
+
+it "reads every transcript again when its rows are of an older format"
+printf '1\n' >"$W/usage/.format"
+for f in "$W"/usage/-p-api/*.rows; do
+  awk -F'\t' -v OFS='\t' '{ print $1, $2, $3, $4, $5, $6 }' "$f" >"$f.old" && mv "$f.old" "$f"
+done
+assert_eq "$(wk | jq -c '[.week.sessions[].models[]]')" '["claude-opus-5-5","claude-haiku-5-5"]'
+assert_eq "$(cat "$W/usage/.format")" "2"
+
 describe "cx-agent usage — one encoding rule"
 
 it "encodes many paths exactly as it encodes one"
@@ -263,7 +352,7 @@ it "lists usage among its capabilities"
 assert_eq "$("$AGENT" doctor 2>/dev/null | jq -r '.capabilities | index("usage") != null')" "true"
 
 it "and in its usage text"
-assert_contains "$("$AGENT" help 2>&1)" "usage [--days N]"
+assert_contains "$("$AGENT" help 2>&1)" "usage [--days N] [--warn-at PCT|off]"
 
 # ---------------------------------------------------------------------------
 # The client
@@ -296,7 +385,7 @@ for h in web1 old1 down1; do printf 'Host %s\n' "$h" >"$CX_SSHD_DIR/$h.conf"; do
     shift
     printf '%s %s\n' "$host" "$*" >>"$TMP/agent.log"
     case "$host $*" in
-      "web1 version") printf '0.7.0\n' ;;
+      "web1 version") printf '%s\n' "${WEB_VER:-0.7.0}" ;;
       "old1 version") printf '0.6.0\n' ;;
       "down1 "*) return 255 ;;
       "web1 usage "*) printf '%s\n' "$ANSWER" ;;
@@ -353,8 +442,40 @@ for h in web1 old1 down1; do printf 'Host %s\n' "$h" >"$CX_SSHD_DIR/$h.conf"; do
   assert_contains "$(cat "$TMP/stderr")" "old1 runs an agent too old for cx usage"
   assert_contains "$(cat "$TMP/stderr")" "down1 unreachable"
 
+  it "shows the week by session"
+  assert_contains "$OUTH" "this week, "
+  assert_contains "$OUTH" "THIS SERVER"
+
+  : >"$TMP/agent.log"
+  run_rc cmd_usage web1 --warn-at 20
+  it "will not set a warning level on an agent too old for it"
+  assert_not_contains "$(cat "$TMP/agent.log")" "--warn-at"
+  assert_contains "$(CX_JSON=1 cmd_usage web1 --warn-at 20 2>/dev/null)" "too old for cx usage --warn-at"
+
+  WEB_VER=0.9.0
+  : >"$TMP/agent.log"
+  CX_JSON=1 cmd_usage web1 --warn-at 20 >/dev/null 2>&1
+  it "passes the level on to an agent that has it"
+  assert_contains "$(cat "$TMP/agent.log")" "web1 usage --days 30 --warn-at 20"
+
+  it "refuses a level the agent would"
+  for v in 0 101 ten; do
+    run_rc cmd_usage web1 --warn-at "$v"
+    assert_eq "$v:$_T_RC" "$v:3"
+  done
+
+  ANSWER=$(printf '%s' "$ANSWER" | jq -c '.week.warn_at = 10 | .week.pct = 40
+    | .week.sessions[0] += {name: "api", share_pct: 12.5, warn: true}')
+  OUTW=$(cmd_usage web1 2>/dev/null)
+  it "marks a session past the level, with its estimated share of the week"
+  assert_contains "$OUTW" "40% of the weekly limit used"
+  assert_contains "$OUTW" "warns at 10% of the week"
+  assert_contains "$OUTW" "≈12.5%"
+  assert_contains "$OUTW" "! over 10%"
+
   it "is in the usage text"
   assert_contains "$(CX_HOME="$ROOT" "$ROOT/bin/cx" help)" "usage [host] [--days N]"
+  assert_contains "$(cmd_usage --help)" "--warn-at PCT"
 
   summary
 ) || exit 1

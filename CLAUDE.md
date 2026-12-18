@@ -960,6 +960,17 @@ same — invariant 4. The limits come from `_limits_readings`, the same function
 the tmux bar uses, so the two cannot disagree; only the usage figures leave
 `~/.claude.json`, which also holds the account's id and email.
 
+The week by session (0.9.0) needs each message's **time to the second and
+model**, so the rows carry both (`CX_USAGE_FORMAT=2`; any other format in
+`usage/.format` empties the cache once, and the next run reads everything
+again). A session's estimated share of the weekly limit is the account's
+reported share split by list-price cost (`_USAGE_PRICE_AWK`); it is null
+unless the reading's `seven_day.resets_at` is the current window's end, which
+a stale reading after a reset is not. `--warn-at` only flags, and the level
+lives on the server. The rolling window (no reading) moves with the clock, so
+tests that compare two runs ignore `week.start` and `week.end` as they ignore
+`observed_at`.
+
 ### Whether Claude is signed in
 
 **`~/.claude.json` existing is not a sign-in.** Claude writes it the first

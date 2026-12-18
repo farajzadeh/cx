@@ -473,6 +473,26 @@ under invariant 3 — delete it and the next run reads everything again and
 answers the same. Measured on a server with 420 transcripts (1.1 GB): about
 37 seconds from nothing, under two once the cache is warm.
 
+### Each session's part of the week
+
+Since 0.9.0 the answer also has `week`: the account's current weekly window
+and what each conversation sent in it. A session is a conversation — its
+transcript and its subagents' — named by the cx session the registry last
+ran it as. The window is the seven days before the weekly limit's reported
+reset (moved on by whole weeks once that has passed), or the last seven days
+when Claude has reported none.
+
+Claude reports only the account's share of its weekly limit, never a
+session's, so cx estimates: each session's tokens are priced at the API's list
+prices for their model (an Opus token weighs far more than a Haiku one), and
+the account's share is split in proportion. That needs each message's time and
+model, so the cache rows carry both (format 2, `usage/.format`); rows of an
+older format are read again once. `part` (the session's share of this server's
+week) is always known; `share_pct` only while the limit reading is about the
+current window. `cx usage --warn-at PCT` keeps a level on the server
+(`$CX_DATA_DIR/usage-warn`) that sets `warn` on sessions past it. Nothing is
+stopped: it is tracking only.
+
 The limits come from two readings Claude itself leaves on the server — the
 status line a cx session was last handed, and the copy Claude keeps of its
 own `/usage` screen in `~/.claude.json` — the same two the server's tmux bar

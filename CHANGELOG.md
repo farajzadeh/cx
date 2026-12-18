@@ -13,6 +13,29 @@ release sets both to the same number. After upgrading the client, run
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-18
+
+### Added
+
+- `cx usage` shows **each session's part of the week**: the account's current
+  weekly window (the seven days before the weekly limit resets), and for each
+  conversation in it — its subagents included, named by its cx session — its
+  tokens, its share of what this server used that week, and its estimated
+  share of the weekly limit. Claude reports only the account's share, so a
+  session's is the account's split by what each session's tokens would cost
+  at list prices, which weighs an Opus token above a Haiku one. In `--json`
+  as `week`, for Studio and other programs.
+- `cx usage --warn-at PCT` (and `off`) keeps a level on the server; a session
+  past that share of the week is flagged in `cx usage` and in `--json`
+  (`warn`). It only flags: nothing is ever stopped.
+
+### Behaviour changes
+
+- The agent's usage cache now records each message's time and model. The
+  first `cx usage` after upgrading reads every transcript of the window again
+  (about a minute and a half on a busy server); later runs are as fast as
+  before.
+
 ## [0.8.7] - 2026-12-18
 
 ### Added
@@ -373,7 +396,8 @@ Initial release: manage servers (`cx host`), provision the agent and sign
 Claude Code in on each one, create and list projects across servers, and
 open, resume, stop and ask Claude sessions that live in tmux on the server.
 
-[Unreleased]: https://github.com/farajzadeh/cx/compare/v0.8.7...HEAD
+[Unreleased]: https://github.com/farajzadeh/cx/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/farajzadeh/cx/compare/v0.8.7...v0.9.0
 [0.8.7]: https://github.com/farajzadeh/cx/compare/v0.8.6...v0.8.7
 [0.8.6]: https://github.com/farajzadeh/cx/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/farajzadeh/cx/compare/v0.8.4...v0.8.5

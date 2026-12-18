@@ -52,7 +52,7 @@ set -eu
 # The client feature-gates on this: an
 # older agent would reject the new flags and verbs as unknown options, which
 # says nothing about needing to re-provision.
-CX_AGENT_VERSION="0.8.7"
+CX_AGENT_VERSION="0.9.0"
 
 CX_DATA_DIR="${CX_DATA_DIR:-$HOME/.local/share/cx}"
 CX_REGISTRY="${CX_REGISTRY:-$CX_DATA_DIR/projects.json}"
@@ -92,6 +92,10 @@ CX_USAGE_DIR="${CX_USAGE_DIR:-$CX_DATA_DIR/usage}"
 # The longest window `usage --days` takes. Cache entries are kept a little
 # longer than this, so no window ever has to read a transcript twice.
 CX_USAGE_MAX_DAYS=90
+# What the rows in CX_USAGE_DIR hold; rows of any other format are read again.
+CX_USAGE_FORMAT=2
+# Where `usage --warn-at` keeps its level: a share of the week, in percent.
+CX_USAGE_WARN="${CX_USAGE_WARN:-$CX_DATA_DIR/usage-warn}"
 
 # Worktrees live in a hidden directory beside the project, one subdirectory per
 # project, so `ls ~/projects` stays readable and `rm --purge` is one removal.
@@ -5604,7 +5608,9 @@ EOF
 # down by itself — never the login, never a call to Anthropic.
 
 # One transcript line in, one row out: id TAB date TAB input TAB output TAB
-# cache read TAB cache write. Claude writes an assistant message as one line
+# cache read TAB cache write TAB time TAB model. The time is the timestamp to
+# the second (UTC, as Claude writes it), which the week's window needs; the
+# model is what prices the row, "-" when Claude named none. Claude writes an assistant message as one line
 # per content block, every one carrying the message's id and usage, and the
 # output count grows from line to line (seen: fifteen lines saying 3, the last
 # 6706). So nothing is summed here; the rows are deduplicated by id later,
@@ -5619,7 +5625,9 @@ _USAGE_ROWS_JQ='
   | [((.message.id // .uuid // "") | tostring),
      ((.timestamp // "") | tostring | .[0:10]),
      ($u.input_tokens | n), ($u.output_tokens | n),
-     ($u.cache_read_input_tokens | n), ($u.cache_creation_input_tokens | n)]
+     ($u.cache_read_input_tokens | n), ($u.cache_creation_input_tokens | n),
+     ((.timestamp // "") | tostring | .[0:19]),
+     ((.message.model // "-") | tostring | gsub("[^A-Za-z0-9._<>-]"; "") | if . == "" then "-" else . end)]
   | select(.[0] != "" and (.[1] | length) == 10)
   | map(tostring) | @tsv'
 
@@ -5646,18 +5654,47 @@ _USAGE_LIMITS_JQ='
 # Run under LC_ALL=C: these are bytes, and gawk is a third faster.
 _USAGE_DEDUPE_AWK='
   function num(s) { return s ~ /^[0-9]+$/ }
-  function row(id, dt, i, o, r, w, src, trusted) {
+  function row(id, dt, i, o, r, w, src, trusted, ts, m) {
     if (!trusted && (length(dt) != 10 || !num(i) || !num(o) || !num(r) || !num(w))) return
+    if (length(ts) != 19) ts = dt "T00:00:00"
+    if (m == "") m = "-"
     if (!(id in day)) {
-      day[id] = dt; from[id] = src; ti[id] = i + 0; to[id] = o + 0; tr[id] = r + 0; tw[id] = w + 0
+      day[id] = dt; at[id] = ts; mdl[id] = m; from[id] = src
+      ti[id] = i + 0; to[id] = o + 0; tr[id] = r + 0; tw[id] = w + 0
       ids[++n] = id
       return
     }
-    if (dt < day[id]) { day[id] = dt; from[id] = src }
+    if (ts < at[id]) { day[id] = dt; at[id] = ts; from[id] = src }
+    if (mdl[id] == "-") mdl[id] = m
     if (i + 0 > ti[id]) ti[id] = i + 0
     if (o + 0 > to[id]) to[id] = o + 0
     if (r + 0 > tr[id]) tr[id] = r + 0
     if (w + 0 > tw[id]) tw[id] = w + 0
+  }'
+
+# price(MODEL, IN, OUT, CACHE_READ, CACHE_WRITE) — what the tokens would cost
+# at the API's list prices, in dollars: dollars per million tokens in, out,
+# read from the cache and written to it. Cache writes are taken at 1.25 times
+# input (the five-minute rate; Claude Code also writes hour-long ones at twice
+# input, which a transcript does not tell apart). Matched by the model's name
+# from the most specific down; a Claude model this table does not know is
+# priced as the current Opus, and "<synthetic>" (Claude Code's own placeholder
+# messages, which no model wrote) costs nothing. The figures only ever weigh
+# sessions against each other, so a price that moves later skews nothing much.
+_USAGE_PRICE_AWK='
+  function price(m, i, o, r, w,    pi, po, pr) {
+    if (m ~ /synthetic/) return 0
+    if (m ~ /opus-5-5/) { pi = 4; po = 20; pr = 0.20 }
+    else if (m ~ /(fable|mythos)-5-2/) { pi = 8; po = 40; pr = 0.20 }
+    else if (m ~ /fable|mythos/) { pi = 10; po = 50; pr = 1.00 }
+    else if (m ~ /sonnet-5-5/) { pi = 2; po = 10; pr = 0.10 }
+    else if (m ~ /sonnet-5/) { pi = 2; po = 10; pr = 0.20 }
+    else if (m ~ /sonnet/) { pi = 3; po = 15; pr = 0.30 }
+    else if (m ~ /haiku-5-5/) { pi = 0.10; po = 0.50; pr = 0.01 }
+    else if (m ~ /haiku/) { pi = 1; po = 5; pr = 0.10 }
+    else if (m ~ /opus/) { pi = 5; po = 25; pr = 0.50 }
+    else { pi = 4; po = 20; pr = 0.20 }
+    return (i * pi + o * po + r * pr + w * pi * 1.25) / 1000000
   }'
 
 # _usage_update TRANSCRIPT CACHE SIZE — bring CACHE.rows up to SIZE bytes of
@@ -5712,9 +5749,9 @@ _usage_update() {
     # One row per message here already, so the pass across every transcript
     # reads half the rows it would otherwise.
     if LC_ALL=C awk -F'\t' "$_USAGE_DEDUPE_AWK"'
-      NF == 6 { row($1, $2, $3, $4, $5, $6, "") }
+      NF == 8 { row($1, $2, $3, $4, $5, $6, "", 0, $7, $8) }
       END { for (k = 1; k <= n; k++) { id = ids[k]
-        printf "%s\t%s\t%.0f\t%.0f\t%.0f\t%.0f\n", id, day[id], ti[id], to[id], tr[id], tw[id] } }' \
+        printf "%s\t%s\t%.0f\t%.0f\t%.0f\t%.0f\t%s\t%s\n", id, day[id], ti[id], to[id], tr[id], tw[id], at[id], mdl[id] } }' \
       ${old:+"$old"} "$c.new.$$" >"$c.tmp.$$" 2>/dev/null &&
       mv -f "$c.tmp.$$" "$c.rows" 2>/dev/null; then
       :
@@ -5756,9 +5793,19 @@ EOF
   return 0
 }
 
-# _usage_sums DAYS SINCE — token totals from every transcript touched in the
-# last DAYS days, as TSV: "D date in out cache_read cache_write messages" per
-# day and "P dir …" per top-level directory of the session store.
+# _usage_sums DAYS SINCE [WEEK] — token totals from every transcript touched
+# in the last DAYS days, as TSV: "D date in out cache_read cache_write
+# messages" per day and "P dir …" per top-level directory of the session store.
+# With WEEK (the start of the account's weekly window, "YYYY-MM-DDTHH:MM:SS"
+# UTC), also "S dir session in out cache_read cache_write messages cost models"
+# per conversation for what was sent since then, and "W cost" for all of it.
+#
+# A session is a conversation: the transcript <dir>/<id>.jsonl and its
+# subagents' <dir>/<id>/subagents/*.jsonl, which are its usage as much as its
+# own messages are. Its cost is what the tokens would cost at the API's list
+# prices (_USAGE_PRICE_AWK): not what the subscription charges, but a fair
+# weight for telling how much of the account's week each session took, since
+# an Opus token and a Haiku token count very differently against it.
 #
 # Subagents' transcripts (<session>/subagents/*.jsonl) count too: their tokens
 # are the account's like any others. One awk does the dedupe and the sums: a
@@ -5766,9 +5813,18 @@ EOF
 # in — a resumed or forked conversation can carry earlier messages along — on
 # its earliest date.
 _usage_sums() {
-  local days="$1" since="$2" store="$CX_CLAUDE_DIR/projects" plan kind a b c
+  local days="$1" since="$2" week="${3:-}" store="$CX_CLAUDE_DIR/projects" plan kind a b c fmt=""
   [ -d "$store" ] || return 0
   mkdir -p "$CX_USAGE_DIR" 2>/dev/null || return 0
+  # Rows from before they carried a time and a model can say nothing about a
+  # week or a price: read every transcript again, once.
+  if [ -r "$CX_USAGE_DIR/.format" ]; then read -r fmt <"$CX_USAGE_DIR/.format" 2>/dev/null || fmt=""; fi
+  if [ "$fmt" != "$CX_USAGE_FORMAT" ]; then
+    find "$CX_USAGE_DIR/" -type f \( -name '*.off' -o -name '*.rows' \) -exec rm -f {} + 2>/dev/null || true
+    printf '%s\n' "$CX_USAGE_FORMAT" >"$CX_USAGE_DIR/.format" 2>/dev/null || true
+  fi
+  # A week is seven days, whatever DAYS says.
+  if [ -n "$week" ] && [ "$days" -lt 8 ]; then days=8; fi
   # The plan, in one awk over two listings: every offset the cache holds (one
   # awk per batch of files, not a read per file) and every transcript's size
   # (one find and a few wc, not a stat per file). "U size transcript cache"
@@ -5807,30 +5863,46 @@ EOF
   _usage_prune "$store"
   # Compacted rows only, so they are taken as written; a rows file that is
   # missing (a transcript with no assistant messages) reads as empty.
-  printf '%s\n' "$plan" | LC_ALL=C awk -F'\t' -v since="$since" -v base="$CX_USAGE_DIR/" "$_USAGE_DEDUPE_AWK"'
+  printf '%s\n' "$plan" | LC_ALL=C awk -F'\t' -v since="$since" -v week="$week" \
+    -v base="$CX_USAGE_DIR/" "$_USAGE_DEDUPE_AWK$_USAGE_PRICE_AWK"'
     BEGIN { gsub(/\/\/+/, "/", base) }
     $1 == "R" {
       f = $2
-      # The top-level directory of the store: which project it was.
+      # The top-level directory of the store is which project it was; the
+      # name below it, which conversation: <id>.jsonl or <id>/subagents/….
       d = substr(f, length(base) + 1)
       sub(/^\/+/, "", d)
       i = index(d, "/")
-      if (i > 0) d = substr(d, 1, i - 1)
+      s = ""
+      if (i > 0) { s = substr(d, i + 1); d = substr(d, 1, i - 1) }
+      j = index(s, "/")
+      if (j > 0) s = substr(s, 1, j - 1)
+      sub(/\.jsonl\.rows$/, "", s)
       while ((getline line < f) > 0)
-        if (split(line, a, "\t") == 6) row(a[1], a[2], a[3], a[4], a[5], a[6], d, 1)
+        if (split(line, a, "\t") == 8) row(a[1], a[2], a[3], a[4], a[5], a[6], d "\t" s, 1, a[7], a[8])
       close(f)
     }
     END {
       for (k = 1; k <= n; k++) {
         id = ids[k]
+        split(from[id], src, "\t")
+        if (week != "" && at[id] >= week) {
+          x = from[id]
+          c = price(mdl[id], ti[id], to[id], tr[id], tw[id])
+          Si[x] += ti[id]; So[x] += to[id]; Sr[x] += tr[id]; Sw[x] += tw[id]; Sn[x]++; Sc[x] += c
+          if (!((x, mdl[id]) in Sm)) { Sm[x, mdl[id]] = 1; Sl[x] = Sl[x] (Sl[x] == "" ? "" : ",") mdl[id] }
+          W += c
+        }
         if (day[id] < since) continue
         x = day[id]
         Di[x] += ti[id]; Do[x] += to[id]; Dr[x] += tr[id]; Dw[x] += tw[id]; Dn[x]++
-        x = from[id]
+        x = src[1]
         Pi[x] += ti[id]; Po[x] += to[id]; Pr[x] += tr[id]; Pw[x] += tw[id]; Pn[x]++
       }
       for (k in Dn) printf "D\t%s\t%.0f\t%.0f\t%.0f\t%.0f\t%d\n", k, Di[k], Do[k], Dr[k], Dw[k], Dn[k]
       for (k in Pn) printf "P\t%s\t%.0f\t%.0f\t%.0f\t%.0f\t%d\n", k, Pi[k], Po[k], Pr[k], Pw[k], Pn[k]
+      for (k in Sn) printf "S\t%s\t%.0f\t%.0f\t%.0f\t%.0f\t%d\t%.6f\t%s\n", k, Si[k], So[k], Sr[k], Sw[k], Sn[k], Sc[k], Sl[k]
+      if (week != "") printf "W\t%.6f\n", W
     }'
 }
 
@@ -5876,19 +5948,58 @@ $meta
 EOF
 }
 
-# cmd_usage [--days N] — limits and tokens, as one JSON object.
+# _usage_week NOW LIMITS — the account's current weekly window, as TSV:
+# start (epoch) TAB end (epoch) TAB where it came from. Claude reports when the
+# weekly limit resets; the window is the seven days before that. A reset that
+# has passed since the reading moves on by whole weeks. With no reading at all
+# it is the last seven days ("rolling"), which is the best there is.
+_usage_week() {
+  jq -rn --argjson now "$1" --argjson l "$2" '
+    ($l.seven_day.resets_at? // null) as $r
+    | if ($r | type) == "number" and $r > 0 then
+        (if $r > $now then $r else $r + ((($now - $r) / 604800 | floor) + 1) * 604800 end) as $e
+        | [$e - 604800, $e, "limits"]
+      else [$now - 604800, $now, "rolling"] end
+    | map(tostring) | @tsv'
+}
+
+# _usage_warn_level — the share of the week (percent) past which a session is
+# flagged, or nothing when no level is set. Kept on the server, so every client
+# and Studio see the same one.
+_usage_warn_level() {
+  local v=""
+  [ -r "$CX_USAGE_WARN" ] && read -r v <"$CX_USAGE_WARN" 2>/dev/null
+  case "$v" in '' | *[!0-9]* | ????*) return 0 ;; esac
+  v=$((10#$v))
+  if [ "$v" -ge 1 ] && [ "$v" -le 100 ]; then printf '%s' "$v"; fi
+}
+
+# cmd_usage [--days N] [--warn-at PCT|off] — limits and tokens, as one JSON
+# object.
 #
 # Days are UTC dates, as the transcripts' timestamps are. A directory of the
 # session store no registered project accounts for (a session started in a
 # home directory, a project registered elsewhere) is counted under project
 # null rather than dropped: it is still the account's usage.
+#
+# "week" is the account's weekly window and what each conversation sent in it.
+# Claude reports only the account's share of its weekly limit, so a session's
+# share is estimated: the account's share, split by what each session's tokens
+# would cost at list prices (_USAGE_PRICE_AWK). Only tracked and flagged —
+# nothing is ever stopped. --warn-at sets the level that flags a session (and
+# "off" clears it) before answering.
 cmd_usage() {
-  local days=30
+  local days=30 warn_set="" warn_given=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --days)
         [ $# -ge 2 ] || die "--days needs a number" 3
         days="$2"
+        shift
+        ;;
+      --warn-at)
+        [ $# -ge 2 ] || die "--warn-at needs a percentage, or off" 3
+        warn_set="$2" warn_given=1
         shift
         ;;
       --json) ;; # always JSON; accepted for symmetry with the client
@@ -5903,31 +6014,88 @@ cmd_usage() {
   if [ "$days" -lt 1 ] || [ "$days" -gt "$CX_USAGE_MAX_DAYS" ]; then
     die "--days wants a number from 1 to $CX_USAGE_MAX_DAYS" 3
   fi
+  [ "$warn_given" = 0 ] || [ -n "$warn_set" ] || die "--warn-at wants a percentage from 1 to 100, or off" 3
+  case "$warn_set" in
+    '') ;;
+    off) rm -f "$CX_USAGE_WARN" 2>/dev/null || die "could not clear the warning level" 1 ;;
+    *[!0-9]* | ????*) die "--warn-at wants a percentage from 1 to 100, or off" 3 ;;
+    *)
+      warn_set=$((10#$warn_set))
+      if [ "$warn_set" -lt 1 ] || [ "$warn_set" -gt 100 ]; then
+        die "--warn-at wants a percentage from 1 to 100, or off" 3
+      fi
+      mkdir -p "$(dirname "$CX_USAGE_WARN")" 2>/dev/null
+      printf '%s\n' "$warn_set" >"$CX_USAGE_WARN.tmp.$$" 2>/dev/null &&
+        mv -f "$CX_USAGE_WARN.tmp.$$" "$CX_USAGE_WARN" 2>/dev/null ||
+        die "could not save the warning level" 1
+      ;;
+  esac
 
-  local now since limits sums dirmap
+  local now since limits sums dirmap week wstart wend wsrc wiso warn names
   now=$(date +%s)
   since=$(jq -rn --argjson t "$now" --argjson d "$days" '$t - ($d - 1) * 86400 | todate | .[0:10]')
   limits=$(_limits_readings | jq -cn "$_USAGE_LIMITS_JQ" 2>/dev/null) || limits=""
   [ -n "$limits" ] || limits=null
-  sums=$(_usage_sums "$days" "$since") || sums=""
+  week=$(_usage_week "$now" "$limits") || week=""
+  IFS='	' read -r wstart wend wsrc <<EOF
+$week
+EOF
+  case "$wstart" in '' | *[!0-9]*) wstart=$((now - 604800)) wend=$now wsrc=rolling ;; esac
+  wiso=$(jq -rn --argjson t "$wstart" '$t | todate | .[0:19]')
+  warn=$(_usage_warn_level)
+  sums=$(_usage_sums "$days" "$since" "$wiso") || sums=""
   dirmap=$(_usage_dirmap) || dirmap=""
+  # Which cx session each conversation is: the registry keeps the id it last
+  # ran, and a conversation it no longer names is reported without one.
+  names=$(jq -c '[.sessions // {} | to_entries[] | select((.value.uuid | type) == "string")
+    | {key: .value.uuid, value: .key}] | from_entries' "$CX_SESSIONS" 2>/dev/null) || names=""
+  [ -n "$names" ] || names='{}'
 
+  # The sums and the names go to jq in files: on a busy server they run past
+  # what one argument may hold (128 KB on Linux).
+  local tf
+  tf=$(mktemp -d "${TMPDIR:-/tmp}/cx-usage.XXXXXX") || die "cannot create a temporary file" 1
+  printf '%s' "$sums" >"$tf/sums"
+  printf '%s' "$dirmap" >"$tf/dirmap"
+  printf '%s' "$names" >"$tf/names"
   jq -nc --argjson now "$now" --arg since "$since" --argjson limits "$limits" \
-    --arg sums "$sums" --arg dirmap "$dirmap" '
-    def rows($s): $s | split("\n") | map(select(length > 0) | split("\t"));
+    --rawfile sums "$tf/sums" --rawfile dirmap "$tf/dirmap" --slurpfile names "$tf/names" \
+    --argjson wstart "$wstart" --argjson wend "$wend" --arg wsrc "$wsrc" \
+    --argjson warn "${warn:-null}" '
+    ($names[0] // {}) as $names
+    | def rows($s): $s | split("\n") | map(select(length > 0) | split("\t"));
     def counts: {input: (.[2] | tonumber), output: (.[3] | tonumber),
       cache_read: (.[4] | tonumber), cache_write: (.[5] | tonumber), messages: (.[6] | tonumber)};
     def fresh: .input + .output + .cache_write;
     (rows($dirmap)) as $m
     | ($m | map(select(.[1] == "exact") | {key: .[0], value: .[2]}) | from_entries) as $exact
     | ($m | map(select(.[1] == "prefix"))) as $prefix
-    | rows($sums) as $s
+    | def project($d): if $exact | has($d) then $exact[$d]
+        else [$prefix[] | select(.[0] as $p | $d | startswith($p))]
+          | max_by(.[0] | length) | if . == null then null else .[2] end end;
+    rows($sums) as $s
+    | ($s | map(select(.[0] == "W") | .[1] | tonumber) | add // 0) as $total
+    # The reading only counts for this window if it is about this window.
+    | (if $wsrc == "limits" and ($limits.seven_day.resets_at? // 0) == $wend
+       then $limits.seven_day.pct else null end) as $pct
     | {observed_at: $now, since: $since, limits: $limits,
+       week: {start: $wstart, end: $wend, source: $wsrc, pct: $pct, warn_at: $warn,
+         cost: ($total * 100 | round / 100),
+         sessions: ($s | map(select(.[0] == "S")
+             | (.[8] | tonumber) as $c
+             | (if $total > 0 then $c / $total else 0 end) as $part
+             | (if $pct == null then null else $part * $pct end) as $share
+             | {session: .[2], name: ($names[.[2]] // null), project: project(.[1])}
+               + ({input: .[3], output: .[4], cache_read: .[5], cache_write: .[6], messages: .[7]}
+                  | map_values(tonumber))
+               + {cost: ($c * 100 | round / 100), part: ($part * 10000 | round / 10000),
+                  share_pct: (if $share == null then null else ($share * 10 | round / 10) end),
+                  models: (.[9] // "" | split(",") | map(select(. != "" and . != "-"))),
+                  warn: ($warn != null and $share != null and $share >= $warn)})
+           | sort_by(0 - .cost))},
        days: ($s | map(select(.[0] == "D") | {date: .[1]} + counts) | sort_by(.date)),
        projects: ($s | map(select(.[0] == "P") | .[1] as $d
-           | {project: (if $exact | has($d) then $exact[$d]
-               else [$prefix[] | select(.[0] as $p | $d | startswith($p))]
-                 | max_by(.[0] | length) | if . == null then null else .[2] end end)}
+           | {project: project($d)}
              + counts)
          | group_by(.project)
          | map(reduce .[] as $r ({project: .[0].project, input: 0, output: 0,
@@ -5935,6 +6103,9 @@ cmd_usage() {
              .input += $r.input | .output += $r.output | .cache_read += $r.cache_read
              | .cache_write += $r.cache_write | .messages += $r.messages))
          | sort_by(0 - fresh))}'
+  local rc=$?
+  rm -rf "$tf"
+  return "$rc"
 }
 
 # ---------------------------------------------------------------------------
@@ -6098,9 +6269,12 @@ cx-agent — server-side helper for cx (not intended for direct use)
               [--dangerous] [-- CLAUDE_ARGS...]
                                 a conversation as JSON lines on stdin and
                                 stdout, until stdin closes (docs/chat.md)
-  usage [--days N]              the account's usage limits as Claude last
-                                reported them, and tokens per day and per
-                                project from the transcripts (N: 1-90, 30)
+  usage [--days N] [--warn-at PCT|off]
+                                the account's usage limits as Claude last
+                                reported them, tokens per day and per
+                                project from the transcripts (N: 1-90, 30),
+                                and each session's part of the week; PCT
+                                flags a session past that share of it
   chat-mcp <rundir>             the permission tool chat hands Claude, an MCP
                                 server on stdio; run by Claude
   goal new <name> [--member T]...           definition of done on stdin

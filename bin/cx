@@ -9,7 +9,7 @@
 
 set -eu
 
-CX_VERSION="0.8.7"
+CX_VERSION="0.9.0"
 
 # ---------------------------------------------------------------------------
 # Locate our own installation
@@ -130,8 +130,9 @@ ${C_BOLD}SERVERS${C_RESET}
   provision <host> | --all                install or update the agent
   login <host>                            one-time Claude Code sign-in
   doctor [host]                           check requirements and connectivity
-  usage [host] [--days N]                 Claude's usage limits, and tokens per
-                                          day and project
+  usage [host] [--days N]                 Claude's usage limits, tokens per day
+                                          and project, and each session's share
+                                          of the week (--warn-at PCT flags it)
 
 ${C_BOLD}PROJECTS${C_RESET}
   new <host>:<name> [--repo URL]          create and register a project
