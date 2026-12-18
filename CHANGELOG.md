@@ -13,6 +13,19 @@ release sets both to the same number. After upgrading the client, run
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-18
+
+### Fixed
+
+- **`cx status`, the status bar and every `observe --all` are fast again on a
+  server with many sessions.** The agent's `observe` did per-session work
+  that grew with every session ever saved: five processes per session to
+  read its transcript's time and size, and an answer built up in a shell
+  variable that bash copies whole on every line. On a server with 1,650
+  saved sessions one `observe --all` took 39 seconds of a full CPU core, and
+  a client polling it kept a core busy. It now takes 1.6 seconds; the answer
+  is unchanged. Agent change only: run `cx provision --all`.
+
 ## [0.8.2] - 2026-12-13
 
 ### Fixed
@@ -318,7 +331,8 @@ Initial release: manage servers (`cx host`), provision the agent and sign
 Claude Code in on each one, create and list projects across servers, and
 open, resume, stop and ask Claude sessions that live in tmux on the server.
 
-[Unreleased]: https://github.com/farajzadeh/cx/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/farajzadeh/cx/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/farajzadeh/cx/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/farajzadeh/cx/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/farajzadeh/cx/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/farajzadeh/cx/compare/v0.7.0...v0.8.0
