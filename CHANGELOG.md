@@ -13,6 +13,12 @@ release sets both to the same number. After upgrading the client, run
 
 ## [Unreleased]
 
+### Added
+
+- `cx chat --prompt-suggestions`: Claude Code's guess at the person's next
+  message, as a `prompt_suggestion` line after each turn, for a client to
+  offer as a one-click reply.
+
 ## [0.8.6] - 2026-12-18
 
 ### Added

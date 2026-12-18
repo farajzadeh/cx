@@ -5022,6 +5022,12 @@ _chat_input() {
   local line row typ op id behavior reason=eof n=0
   # Blocks until Claude opens its end of the pipe, which it does as it starts.
   exec 4>"$CHAT_RUN/to-claude" || return 0
+  # Claude Code's own initialize request, before any turn: with it, a
+  # prompt_suggestion line follows each turn once the conversation has some
+  # history. Its control_response passes to the client like any line.
+  if [ "${CHAT_SUGGEST:-0}" = 1 ]; then
+    _chat_to_claude '{"type":"control_request","request_id":"cx-init","request":{"subtype":"initialize","promptSuggestions":true}}'
+  fi
   while IFS= read -r line || [ -n "$line" ]; do
     [ -n "$line" ] || continue
     # "-" for an absent field: tab is IFS whitespace, and an empty column
@@ -5132,7 +5138,7 @@ _chat_cleanup() {
 # in on stdin, JSON lines out on stdout, until stdin closes.
 cmd_chat() {
   local name="" wt="" label="" perm_mode="" model="" effort="" allowed="" ask=""
-  local dangerous=0 sp_stdin=0
+  local dangerous=0 sp_stdin=0 suggest=0
   local passthru=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -5168,6 +5174,9 @@ cmd_chat() {
       # The first stdin line is {"type":"cx","op":"system_prompt","append":…}.
       # Text the user wrote travels on stdin, never as an argument (invariant 1).
       --system-prompt-stdin) sp_stdin=1 ;;
+      # Claude predicts the person's next message after each turn: a
+      # {"type":"prompt_suggestion","suggestion":…} line (_chat_input).
+      --prompt-suggestions) suggest=1 ;;
       --)
         shift
         while [ $# -gt 0 ]; do
@@ -5331,6 +5340,7 @@ cmd_chat() {
   CHAT_CLAUDE_PID=$!
   _chat_output <"$run/from-claude" 5<&- &
   CHAT_OUTPUT_PID=$!
+  CHAT_SUGGEST=$suggest
   _chat_input <&5 &
   CHAT_INPUT_PID=$!
   exec 5<&-

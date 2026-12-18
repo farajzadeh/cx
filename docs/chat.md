@@ -11,7 +11,8 @@ started here carries on in tmux with `cx open`, and the other way round.
 cx chat web1:api [--model M] [--permission-mode default|acceptEdits|plan]
                  [--allowed-tools "Read,Edit,Bash(npm test:*)"]
                  [--ask-tools "Bash(git push:*),Bash(sudo:*)"]
-                 [--append-system-prompt-file FILE] [--effort E] [-- ARGS]
+                 [--append-system-prompt-file FILE] [--effort E]
+                 [--prompt-suggestions] [-- ARGS]
 ```
 
 Every option applies to this one chat. `--permission-mode` also takes cx
@@ -27,6 +28,14 @@ chat (exit 1) rather than drop the rules.
 `--append-system-prompt-file` names a file on the machine running `cx chat`;
 its text travels to the server over stdin, ahead of your own lines, never on a
 command line.
+`--prompt-suggestions` has the agent send Claude Code's own `initialize`
+control request before the first turn, with `promptSuggestions: true`. Its
+`control_response` (request id `cx-init`) passes through like any line, and
+after each turn, once the conversation has a little history, Claude adds its
+guess at the person's next message:
+`{"type":"prompt_suggestion","suggestion":"Now suggest a color palette for the site",…}`.
+A client can offer it, for example as a reply to send with one click. It
+needs agent 0.8.7; an older one refuses the chat (exit 1).
 
 ## The wire
 

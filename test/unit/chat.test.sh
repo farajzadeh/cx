@@ -297,6 +297,24 @@ assert_eq "$(printf '%s' "$_args" | tr '\t' '\n' | grep -c '^--settings$')" 1
 it "...whatever the permission mode"
 assert_contains "$_args" "--permission-mode	auto"
 
+chat_start api --prompt-suggestions
+send '{"type":"user","message":{"role":"user","content":"hello"}}'
+wait_for '.type == "result"'
+chat_end
+_stdin=$(grep '^STDIN' "$FAKE_LOG")
+it "--prompt-suggestions sends Claude's initialize request before the first turn"
+assert_eq "$(printf '%s\n' "$_stdin" | head -1 | sed 's/^STDIN //' | jq -c '[.type, .request.subtype, .request.promptSuggestions]')" \
+  '["control_request","initialize",true]'
+assert_eq "$(printf '%s\n' "$_stdin" | sed -n 2p | sed 's/^STDIN //' | jq -r .type)" user
+it "...and passes its answer through"
+assert_eq "$(out '.type == "control_response"' | jq -r .response.request_id)" cx-init
+chat_start api
+send '{"type":"user","message":{"role":"user","content":"hello"}}'
+wait_for '.type == "result"'
+chat_end
+it "sends no initialize request without it"
+assert_not_contains "$(grep '^STDIN' "$FAKE_LOG")" initialize
+
 describe "cx-agent chat — approvals"
 
 chat_start api

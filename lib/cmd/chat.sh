@@ -51,7 +51,7 @@ ${C_BOLD}cx chat${C_RESET} — a conversation with Claude, as JSON lines, for a 
   cx chat <target> [--model M] [--permission-mode MODE]
                    [--allowed-tools "Read,Edit,Bash(npm test:*)"]
                    [--ask-tools "Bash(git push:*),Bash(sudo:*)"]
-                   [--append-system-prompt-file FILE]
+                   [--append-system-prompt-file FILE] [--prompt-suggestions]
 
 What cx open is to a person, cx chat is to a program: the same session — the
 conversation cx open would attach to — driven by JSON lines on stdin, with
@@ -84,6 +84,9 @@ ${C_BOLD}OPTIONS${C_RESET}
   --append-system-prompt-file <file>
                              a file here whose text is added to Claude's system
                              prompt; it travels over stdin, not the command line
+  --prompt-suggestions       after each turn, Claude's guess at your next
+                             message: {"type":"prompt_suggestion",
+                             "suggestion":"..."} (needs agent 0.8.7)
   --model <model>            opus, sonnet, haiku, or a full model id
   --effort <level>           low, medium, high, xhigh, max
   -- <args...>               passed to Claude Code verbatim
@@ -96,7 +99,7 @@ EOF
       ;;
   esac
 
-  local target="" allowed="" ask="" sp_file="" rc=0
+  local target="" allowed="" ask="" sp_file="" suggest=0 rc=0
   local passthru=()
   cx_claude_opts_reset
 
@@ -129,6 +132,7 @@ EOF
     fi
 
     case "$1" in
+      --prompt-suggestions) suggest=1 ;;
       --allowed-tools | --allowedTools | --ask-tools | --append-system-prompt-file)
         if [ -z "${2:-}" ]; then
           err "$1 needs a value"
@@ -199,6 +203,11 @@ EOF
     return 1
   fi
 
+  if [ "$suggest" = 1 ] && ! cx_agent_supports "$CX_T_HOST" "cx chat --prompt-suggestions" 0.8.7 "$ver"; then
+    _chat_exit 1 "the cx agent on $CX_T_HOST is too old for --prompt-suggestions"
+    return 1
+  fi
+
   if [ "$CX_CLAUDE_PERM_MODE" = bypassPermissions ]; then
     warn "chatting with ALL permission checks bypassed: nothing will ask"
   fi
@@ -213,6 +222,7 @@ EOF
   if [ -n "$sp_file" ]; then
     extra=("${extra[@]+"${extra[@]}"}" --system-prompt-stdin)
   fi
+  if [ "$suggest" = 1 ]; then extra=("${extra[@]+"${extra[@]}"}" --prompt-suggestions); fi
   [ ${#passthru[@]} -gt 0 ] && sep=(--)
 
   local opts remote t
