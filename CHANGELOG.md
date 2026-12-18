@@ -13,6 +13,8 @@ release sets both to the same number. After upgrading the client, run
 
 ## [Unreleased]
 
+## [0.8.7] - 2026-12-18
+
 ### Added
 
 - `cx chat --prompt-suggestions`: Claude Code's guess at the person's next
@@ -371,7 +373,8 @@ Initial release: manage servers (`cx host`), provision the agent and sign
 Claude Code in on each one, create and list projects across servers, and
 open, resume, stop and ask Claude sessions that live in tmux on the server.
 
-[Unreleased]: https://github.com/farajzadeh/cx/compare/v0.8.6...HEAD
+[Unreleased]: https://github.com/farajzadeh/cx/compare/v0.8.7...HEAD
+[0.8.7]: https://github.com/farajzadeh/cx/compare/v0.8.6...v0.8.7
 [0.8.6]: https://github.com/farajzadeh/cx/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/farajzadeh/cx/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/farajzadeh/cx/compare/v0.8.3...v0.8.4
