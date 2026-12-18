@@ -2365,6 +2365,44 @@ _observe_resolve() {
   return "$rc"
 }
 
+# _observe_stat <resolved> — the same rows, each with two more fields: its
+# transcript's mtime and size in bytes, or - when it has none. One stat for
+# every transcript at once: --all covers every session ever pinned, and a
+# stat and a wc per session cost five processes each, which on a server with
+# 1,600 pins was 38 seconds of a status-bar redraw.
+_observe_stat() {
+  local d rc=0
+  d=$(mktemp -d "${TMPDIR:-/tmp}/cx-ostat.XXXXXX") || return 1
+  printf '%s\n' "$1" >"$d/rows"
+  awk -F'\t' '$6 != "-" && $6 != "" && $13 != "-" && $13 != "" { print $13 "/" $6 ".jsonl" }' \
+    "$d/rows" >"$d/paths"
+  case "$_STAT" in
+    gnu) tr '\n' '\0' <"$d/paths" | xargs -0 stat -c '%Y %s %n' -- >"$d/stat" 2>/dev/null ;; # portable-ok: guarded by probe
+    bsd) tr '\n' '\0' <"$d/paths" | xargs -0 stat -f '%m %z %N' -- >"$d/stat" 2>/dev/null ;;
+    *)
+      while IFS= read -r f; do
+        [ -f "$f" ] && printf '%s %s %s\n' "$(_mtime "$f")" "$(_file_bytes "$f")" "$f"
+      done <"$d/paths" >"$d/stat"
+      ;;
+  esac
+  awk -F'\t' -v OFS='\t' '
+    # Not FNR == NR: with no transcript at all the stat file is empty, and
+    # every row would be taken for one of its lines.
+    FILENAME == ARGV[1] {
+      i = index($0, " "); m = substr($0, 1, i - 1); r = substr($0, i + 1)
+      i = index(r, " "); b = substr(r, 1, i - 1); f = substr(r, i + 1)
+      M[f] = m; B[f] = b
+      next
+    }
+    $0 == "" { next }
+    {
+      f = ($6 != "-" && $13 != "-") ? $13 "/" $6 ".jsonl" : ""
+      print $0, ((f in M) ? M[f] : "-"), ((f in B) ? B[f] : "-")
+    }' "$d/stat" "$d/rows" || rc=$?
+  rm -rf "$d"
+  return "$rc"
+}
+
 cmd_observe() {
   local name="" wt="" label="" all=0 tail_n=6 units="" picks=""
   while [ $# -gt 0 ]; do
@@ -2456,16 +2494,21 @@ EOF
   fi
   wts=$(_observe_worktrees "$slugs")
   resolved=$(_observe_resolve "$slugs" "$rows" "$wts" "$(_observe_claude)")
+  resolved=$(_observe_stat "$resolved")
 
-  local facts="" msgs="" m="" keep line
+  local ff rc=0 msgs="" m="" keep line
   local s proj w lbl dir uuid tname alive att created activity pcmd sdir
   local cstatus cat ckind cpid estate eat evia hooked rcpin rcname permm bridge
   local tfile present seen shell mtime bytes tempty
   local chatpid chatpend chatat crow since
   keep="$tail_n"
+  # The facts go straight to a file, a line per session. Appended to a shell
+  # variable instead, they cost 15 seconds over 1,600 sessions: bash copies
+  # the whole string on every append.
+  ff=$(mktemp "${TMPDIR:-/tmp}/cx-facts.XXXXXX") || return 1
   [ "$keep" -ge 1 ] || keep=1
 
-  while IFS='	' read -r s proj w lbl dir uuid tname alive att created activity pcmd sdir cstatus cat ckind cpid hooked rcpin rcname permm bridge; do
+  while IFS='	' read -r s proj w lbl dir uuid tname alive att created activity pcmd sdir cstatus cat ckind cpid hooked rcpin rcname permm bridge tmt tby; do
     [ -n "$s" ] || continue
     [ "$proj" = - ] && proj=""
     [ "$w" = - ] && w=""
@@ -2555,8 +2598,11 @@ $s
     bytes=""
     tempty=""
     if [ "$present" = true ]; then
-      mtime=$(_mtime "$tfile" 2>/dev/null) || mtime=""
-      bytes=$(_file_bytes "$tfile")
+      # From _observe_stat, taken a moment ago with every other one.
+      mtime="$tmt"
+      bytes="$tby"
+      [ "$mtime" != - ] || mtime=""
+      [ "$bytes" != - ] || bytes=""
 
       # A DEAD session's conversation is read only when a tail was asked for.
       # Its state is `dead` whatever its last message says — the classifier
@@ -2595,9 +2641,8 @@ EOF
       fi
     fi
 
-    facts="$facts$s	$proj	$w	$lbl	$dir	$tname	$uuid	$tfile	$created	$activity	$pcmd	$mtime	$bytes	$alive	$att	$shell	$present	$seen	$cstatus	$cat	$ckind	$cpid	$estate	$eat	$evia	$hooked	$chatpid	$chatpend	$rcpin	$rcname	$permm	$bridge	$tempty
-"
-  done <<EOF
+    printf '%s\n' "$s	$proj	$w	$lbl	$dir	$tname	$uuid	$tfile	$created	$activity	$pcmd	$mtime	$bytes	$alive	$att	$shell	$present	$seen	$cstatus	$cat	$ckind	$cpid	$estate	$eat	$evia	$hooked	$chatpid	$chatpend	$rcpin	$rcname	$permm	$bridge	$tempty" >&9
+  done 9>"$ff" <<EOF
 $resolved
 EOF
 
@@ -2605,12 +2650,6 @@ EOF
   # --arg: a single argument is capped at 128 KB on Linux, and a --tail 8 over
   # a busy server gets close to that. The facts go in a file, for the same
   # reason: --all covers every session ever pinned, a line each.
-  local ff rc=0
-  ff=$(mktemp "${TMPDIR:-/tmp}/cx-facts.XXXXXX") || return 1
-  printf '%s' "$facts" >"$ff" || {
-    rm -f "$ff"
-    return 1
-  }
   printf '%s' "$msgs" | jq -Rnc --rawfile facts "$ff" --argjson tail_n "$tail_n" \
     --arg host "$(hostname 2>/dev/null || printf 'unknown')" \
     --argjson now "$(date +%s)" '
