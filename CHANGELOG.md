@@ -13,7 +13,7 @@ release sets both to the same number. After upgrading the client, run
 
 ## [Unreleased]
 
-## [0.9.0] - 2026-12-18
+## [0.9.0] - 2026-12-19
 
 ### Added
 
