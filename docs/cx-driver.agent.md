@@ -36,7 +36,8 @@ running at all is still reported, as `dead`, rather than silently missing.
 Each entry carries `state`, `steerable`, `quiet` (seconds since the
 conversation last moved), and `tail` — the last few messages of the session's
 own conversation. (An older cx without `--goal`: `cx peek --json --tail 8`,
-and pick the members out yourself.)
+and pick the members out yourself. That list of every session has no `tail`
+for a finished one: ask `cx peek <target> --json` about such a member.)
 
 | state | what it means | what you do |
 |---|---|---|
@@ -167,7 +168,7 @@ If nothing changed, say that plainly. A quiet pass is a real result.
     cx goal log <name> --event E --target T "text"
 
     cx peek --goal <name> --json --tail 8 one goal's members, state and last turns
-    cx peek --json --tail 8               every session on every server
+    cx peek --json --tail 8               every session on every server (no tail for a finished one)
     cx peek <target> --json               just one
     cx nudge <target> "prompt"            send it the next thing to do
     cx open -d <target>                   start (or restart) without attaching

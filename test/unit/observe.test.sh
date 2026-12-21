@@ -116,11 +116,24 @@ assert_eq "$(target api@review | jq -r .last)" null
 it "still reports the dead session's transcript facts without reading it"
 assert_eq "$(target api@review | jq -r .transcript.present)" true
 
-it "reads a dead session's conversation once a tail is asked for"
-# That is how a driver decides whether a dead session is worth reviving.
-assert_eq \
-  "$(cmd_observe --all --tail 2 | jq -r '.sessions[] | select(.target == "api@review") | .last.text')" \
-  "reply from u-review"
+it "does not read a dead session's conversation in the whole list, even with a tail"
+# Every session ever opened is in that list: 1,600 on one real server, and
+# reading each one's tail took minutes.
+OBS2=$(cmd_observe --all --tail 2)
+assert_eq "$(printf '%s' "$OBS2" | jq -c '.sessions[] | select(.target == "api@review") | [.last, .tail, .transcript.empty]')" '[null,[],null]'
+
+it "still reads a live session's tail in the whole list"
+assert_eq "$(printf '%s' "$OBS2" | jq -r '.sessions[] | select(.target == "api") | .tail | length')" 2
+
+it "reads a dead session's conversation when it is asked about"
+# That is how a driver decides whether a dead session is worth reviving:
+# cx peek --goal asks with --slug, cx peek <target> by name.
+for how in "--all --slug api@review" "--all --unit api" "api --session review"; do
+  # shellcheck disable=SC2086
+  assert_eq \
+    "$(cmd_observe $how --tail 2 | jq -r '.sessions[] | select(.target == "api@review") | .last.text')" \
+    "reply from u-review"
+done
 
 it "keeps --tail to the number of messages asked for"
 assert_eq \

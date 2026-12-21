@@ -69,7 +69,7 @@ Not in the config file; set these in the environment when you need them.
 | Key | Default | What it does |
 |---|---|---|
 | `CX_IDLE_GRACE` | `120` | How long a session may go quiet mid-turn before `cx peek` and `cx bar` call it `blocked` rather than `working`. Claude routinely spends a minute inside one tool call, so this is deliberately generous — a false `blocked` costs a pointless nudge, a false `working` costs a driver that waits forever. |
-| `CX_PEEK_TAIL` | `6` | How many of a session's last messages `cx peek --json` includes. |
+| `CX_PEEK_TAIL` | `6` | How many of a session's last messages `cx peek --json` includes. A finished session's are left out of the list of every session; ask about it by name or with `--goal` to get them. |
 | `CX_STATE_TTL` | `180` | How old the session-state cache may be before `cx bar --window` stops putting an icon on a tab, and `cx jump` stops trusting it. Refreshed by every `cx bar` and every unnarrowed `cx peek`. |
 | `CX_BAR_ICONS` | `unicode` | Which glyphs `cx bar --window` puts on tabs. `unicode` is geometric shapes nearly every font has; `nerd` is Font Awesome glyphs from a Nerd Font, which draw as empty boxes without one. |
 | `CX_BAR_COLOR` | `0` | `1` colours the status bar and the tab icons by state. Off by default so your terminal theme's colours are used; `NO_COLOR` and `--no-color` override it. |

@@ -2467,6 +2467,14 @@ cmd_observe() {
   [ -n "$picks" ] && forced="
 $picks"
 
+  # Every session, not narrowed by --unit or --slug: a finished session's
+  # conversation is not read even with a tail. That list holds every session
+  # ever opened, 1,600 of them on one real server, and reading the tail of
+  # each took minutes. Whoever wants a finished session's last turns asks
+  # about it: by name, --unit or --slug (cx peek --goal does).
+  local wide=0
+  [ "$all" = 1 ] && [ -z "$units" ] && [ -z "$picks" ] && wide=1
+
   if [ "$all" = 1 ]; then
     slugs=$(_observe_candidates "$rows" "$map")
     if [ -n "$units" ] || [ -n "$picks" ]; then
@@ -2616,7 +2624,7 @@ $s
       # A driver asking for --tail still gets the last thing a dead session
       # said, which is how it decides whether to revive it; with --tail 0,
       # `last` is null for a session that is not running.
-      if [ "$alive" = true ] || [ -n "$chatpid" ] || [ "$tail_n" -gt 0 ]; then
+      if [ "$alive" = true ] || [ -n "$chatpid" ] || { [ "$tail_n" -gt 0 ] && [ "$wide" = 0 ]; }; then
         m=$(_transcript_messages "$tfile" "$keep")
         # On disk with not one message in it, and read whole, so that is
         # certain rather than a window full of sidechains. A Remote Control
@@ -2654,7 +2662,7 @@ EOF
   # --arg: a single argument is capped at 128 KB on Linux, and a --tail 8 over
   # a busy server gets close to that. The facts go in a file, for the same
   # reason: --all covers every session ever pinned, a line each.
-  printf '%s' "$msgs" | jq -Rnc --rawfile facts "$ff" --argjson tail_n "$tail_n" \
+  printf '%s' "$msgs" | jq -Rnc --rawfile facts "$ff" --argjson tail_n "$tail_n" --argjson wide "$wide" \
     --arg host "$(hostname 2>/dev/null || printf 'unknown')" \
     --argjson now "$(date +%s)" '
     def cell: if . == "" then null else . end;
@@ -2700,7 +2708,7 @@ EOF
                 dir_seen: ($f[17] == "true"),
                 # Present, read whole, and holding no message yet. Only
                 # known for a session that was read: null otherwise.
-                empty:    (if ($f[32] // "") == "true" then true elif $f[16] == "true" and ($f[13] == "true" or ($f[26] // "") != "" or $tail_n > 0) then false else null end),
+                empty:    (if ($f[32] // "") == "true" then true elif $f[16] == "true" and ($f[13] == "true" or ($f[26] // "") != "" or ($tail_n > 0 and $wide == 0)) then false else null end),
                 mtime:    ($f[11] | num),
                 bytes:    ($f[12] | num)
               },

@@ -13,6 +13,16 @@ release sets both to the same number. After upgrading the client, run
 
 ## [Unreleased]
 
+### Behaviour changes
+
+- `cx peek` over every session no longer reads the conversations of
+  finished (`dead`) sessions, so their `last` is null and their `tail` is
+  empty there. That list holds every session ever opened, and reading each
+  one's last messages took more than 50 seconds on a server with 1,600 of
+  them; it now takes under 3. A finished session's last messages still come
+  when it is asked about: `cx peek <target>`, `cx peek --goal`, or the
+  agent's `observe --unit` or `--slug`. Running sessions are read as before.
+
 ## [0.9.0] - 2026-12-19
 
 ### Added
