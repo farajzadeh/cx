@@ -13,6 +13,8 @@ release sets both to the same number. After upgrading the client, run
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-27
+
 ### Behaviour changes
 
 - `cx peek` over every session no longer reads the conversations of
@@ -406,7 +408,8 @@ Initial release: manage servers (`cx host`), provision the agent and sign
 Claude Code in on each one, create and list projects across servers, and
 open, resume, stop and ask Claude sessions that live in tmux on the server.
 
-[Unreleased]: https://github.com/farajzadeh/cx/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/farajzadeh/cx/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/farajzadeh/cx/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/farajzadeh/cx/compare/v0.8.7...v0.9.0
 [0.8.7]: https://github.com/farajzadeh/cx/compare/v0.8.6...v0.8.7
 [0.8.6]: https://github.com/farajzadeh/cx/compare/v0.8.5...v0.8.6
