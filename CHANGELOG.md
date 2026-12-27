@@ -22,6 +22,10 @@ release sets both to the same number. After upgrading the client, run
   agent and the client no longer go through those one at a time, and `cx peek
   --json` reads the agent's answer fewer times. With 4,800 sessions it takes
   less than half the CPU time, and prints exactly the same.
+- `install.sh --uninstall`, and installing with `curl | bash` over an existing
+  copy, deleted `~/.local/share/cx` whole. On a machine that is also a server,
+  that is where the agent keeps its projects, sessions and goals. Only cx's
+  own files are removed now.
 - `cx chat` lost lines a program sent before the `ready` line: the version
   check that runs first read them.
 

@@ -160,6 +160,18 @@ assert_contains "$_out" 'SHIM=gone'
 it "removes the tree"
 assert_contains "$_out" 'TREE=gone'
 
+it "keeps a server's own projects, which share the directory"
+_data=$(run_in '
+  ./install.sh --yes >/dev/null 2>&1
+  echo "{\"projects\":[]}" >~/.local/share/cx/projects.json
+  CX_REPO_URL=/nowhere bash -s -- --yes <install.sh >/dev/null 2>&1
+  echo "FAILED_UPDATE=$(ls ~/.local/share/cx | grep -c projects.json)"
+  ./install.sh --uninstall >/dev/null 2>&1
+  echo "LEFT=$(ls -A ~/.local/share/cx | tr "\n" " ")"
+')
+assert_contains "$_data" 'LEFT=projects.json'
+assert_contains "$_data" 'FAILED_UPDATE=1' "...and so does an update by pipe that fails"
+
 it "keeps the user's config — uninstalling the client is not 'forget my servers'"
 assert_contains "$_out" 'CONFIG=kept'
 

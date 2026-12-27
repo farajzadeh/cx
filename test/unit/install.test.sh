@@ -209,4 +209,73 @@ else
 fi
 rm -rf "$_wtmp"
 
+describe "install.sh — a server's own data shares the directory"
+
+# A made-up repository rather than this one, so uncommitted files and the
+# clone's history do not matter.
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/cx-instdata.XXXXXX") || exit 1
+SRC="$TMP/src-repo"
+mkdir -p "$SRC/bin" "$SRC/lib" "$SRC/server" "$SRC/completions" "$SRC/docs" "$SRC/test"
+for _f in bin/cx lib/a.sh server/cx-agent completions/cx.bash config.example docs/a.md test/t.sh README.md; do
+  printf 'new\n' >"$SRC/$_f"
+done
+have git && (cd "$SRC" && git init -q . && git checkout -q -b main && git add -A &&
+  git -c user.name=t -c user.email=t@example.com commit -q -m one)
+
+_share_saved=$CX_SHARE _url_saved=$CX_REPO_URL
+CX_REPO_URL="$SRC"
+# seed_data — what cx-agent keeps there
+seed_data() {
+  rm -rf "$CX_SHARE"
+  mkdir -p "$CX_SHARE/state" "$CX_SHARE/chat"
+  printf '{"projects":[]}\n' >"$CX_SHARE/projects.json"
+  printf '{"sessions":{}}\n' >"$CX_SHARE/sessions.json"
+  printf '{"goals":{}}\n' >"$CX_SHARE/goals.json"
+  printf 'idle\n' >"$CX_SHARE/state/u1"
+}
+data_there() { (cd "$CX_SHARE" 2>/dev/null && cat projects.json sessions.json goals.json state/u1 2>/dev/null | wc -l | tr -d ' '); }
+
+if ! have git; then
+  printf '  (skipped: no git here)\n'
+else
+  CX_SHARE="$TMP/share-data"
+  seed_data
+  mkdir -p "$CX_SHARE/bin"
+  printf 'old\n' >"$CX_SHARE/bin/cx"
+  # script_dir finds no source next to a script read from a pipe.
+  (
+    script_dir() { return 1; }
+    install_tree
+  ) >/dev/null 2>&1
+  it "curl | bash updates cx there"
+  assert_eq "$(cat "$CX_SHARE/bin/cx")" new
+  it "...and keeps the data"
+  assert_eq "$(data_there)" 4
+  it "...and copies a runtime, not the repository"
+  assert_fail test -e "$CX_SHARE/test"
+
+  _o=$(remove_tree && echo gone || echo kept)
+  it "uninstall removes cx"
+  assert_fail test -e "$CX_SHARE/bin"
+  it "...keeps the data, and says so"
+  assert_eq "$_o $(data_there)" "kept 4"
+
+  CX_SHARE="$TMP/share-clone"
+  (
+    script_dir() { return 1; }
+    install_tree
+  ) >/dev/null 2>&1
+  printf '{}\n' >"$CX_SHARE/projects.json"
+  remove_tree || true
+  it "uninstall of a git clone leaves only the data"
+  assert_eq "$(ls -A "$CX_SHARE")" projects.json
+  rm -f "$CX_SHARE/projects.json"
+  mkdir -p "$CX_SHARE/bin"
+  remove_tree || true
+  it "and with no data, nothing at all"
+  assert_fail test -e "$CX_SHARE"
+fi
+CX_SHARE=$_share_saved CX_REPO_URL=$_url_saved
+rm -rf "$TMP"
+
 summary

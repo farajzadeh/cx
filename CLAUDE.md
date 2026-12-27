@@ -1114,6 +1114,9 @@ Run it when the docs change.
 - `issues/` holds one markdown file per open issue. Delete the file when the
   issue is fixed rather than marking it resolved — git history keeps the
   record, and a directory of stale entries helps nobody.
+- **`install.sh` never deletes `~/.local/share/cx` itself.** On a machine that
+  is also a server, the client's tree and the agent's registry, pins and goals
+  share that directory. It removes the names in `CX_TREE`, nothing else.
 - `install.sh` copies only `bin lib server completions config.example docs
   web` to users, and never a `web/bin/` from the source tree (that is a
   developer's build, for whatever version); `install_web` downloads the

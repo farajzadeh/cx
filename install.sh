@@ -353,34 +353,62 @@ confirm() {
   case "$reply" in y | Y | yes | YES) return 0 ;; *) return 1 ;; esac
 }
 
+# What an install puts in $CX_SHARE. The agent of a machine that is also a
+# server keeps its projects, sessions and goals in the same directory, so
+# nothing here may ever delete $CX_SHARE itself: only these.
+CX_TREE="bin lib server completions config.example docs web"
+
+# copy_tree SRC — the runtime part of a source tree, into $CX_SHARE.
+#
+# Contents rather than the directory itself, and without VCS and test
+# scaffolding: users get a runtime, not a working copy.
+copy_tree() {
+  local src="$1" p paths=""
+  for p in $CX_TREE; do
+    [ -e "$src/$p" ] && paths="$paths $p"
+  done
+  mkdir -p "$CX_SHARE" || return 1
+  # shellcheck disable=SC2086
+  (cd "$src" && tar -cf - $paths) | (cd "$CX_SHARE" && tar -xf -) || return 1
+  # docs/ ships for the driver subagent and the reference pages, but not
+  # the README's GIFs (several MB) or the pipeline that records them —
+  # a runtime has no use for either. Removed after the copy rather than
+  # excluded from it, because tar's --exclude matches differently in GNU
+  # and BSD tar. Only ever in the copy: $CX_SHARE is never $src here.
+  rm -rf "$CX_SHARE/docs/media" "$CX_SHARE/docs/demo"
+  # A server binary in the source tree is that tree's own build, for
+  # whatever version it was; install_web puts the release's in its place.
+  rm -rf "$CX_SHARE/web/bin"
+}
+
+# remove_tree — what an install put in $CX_SHARE, and then the directory if
+# that was all there was. Returns 1 when something else is left in it.
+remove_tree() {
+  local p
+  # An install by git clone has the whole repository there.
+  if [ -d "$CX_SHARE/.git" ] && have git; then
+    git -C "$CX_SHARE" ls-tree --name-only HEAD 2>/dev/null | while IFS= read -r p; do
+      [ -n "$p" ] && rm -rf "${CX_SHARE:?}/$p"
+    done
+  fi
+  for p in .git $CX_TREE; do
+    rm -rf "${CX_SHARE:?}/$p"
+  done
+  rmdir "$CX_SHARE" 2>/dev/null
+}
+
 install_tree() {
-  local src
+  local src tmp
   hdr "Installing"
 
   if src=$(script_dir); then
     if [ "$src" = "$CX_SHARE" ]; then
       row ok "source" "already installed in place"
     else
-      mkdir -p "$CX_SHARE"
-      # Copy contents rather than the directory itself, and exclude VCS and
-      # test scaffolding — users get a runtime, not a working copy.
-      # Built as a list rather than an unquoted command substitution: relying
-      # on word splitting to drop an absent optional path is fragile and
-      # breaks on any path containing whitespace.
-      local paths="bin lib server completions config.example"
-      [ -d "$src/docs" ] && paths="$paths docs"
-      [ -d "$src/web" ] && paths="$paths web"
-      # shellcheck disable=SC2086
-      (cd "$src" && tar -cf - $paths) | (cd "$CX_SHARE" && tar -xf -)
-      # docs/ ships for the driver subagent and the reference pages, but not
-      # the README's GIFs (several MB) or the pipeline that records them —
-      # a runtime has no use for either. Removed after the copy rather than
-      # excluded from it, because tar's --exclude matches differently in GNU
-      # and BSD tar. Only ever in the copy: $CX_SHARE is never $src here.
-      rm -rf "$CX_SHARE/docs/media" "$CX_SHARE/docs/demo"
-      # A server binary in the source tree is that tree's own build, for
-      # whatever version it was; install_web puts the release's in its place.
-      rm -rf "$CX_SHARE/web/bin"
+      copy_tree "$src" || {
+        err "failed to copy cx to $CX_SHARE"
+        return 1
+      }
       row ok "source" "copied from $src"
     fi
   else
@@ -395,8 +423,19 @@ install_tree() {
         return 1
       }
       row ok "source" "updated from $CX_REPO_URL"
+    elif [ -d "$CX_SHARE" ]; then
+      # There already, and not a clone: an earlier copy, or this server's own
+      # data, or both. Cloned elsewhere and copied over it.
+      tmp=$(mktemp -d "${TMPDIR:-/tmp}/cx-src.XXXXXX") || return 1
+      git clone --quiet --depth 1 --branch "$CX_REPO_BRANCH" \
+        "$CX_REPO_URL" "$tmp/cx" && copy_tree "$tmp/cx" || {
+        rm -rf "$tmp"
+        err "failed to install from $CX_REPO_URL"
+        return 1
+      }
+      rm -rf "$tmp"
+      row ok "source" "copied from $CX_REPO_URL"
     else
-      rm -rf "$CX_SHARE"
       git clone --quiet --depth 1 --branch "$CX_REPO_BRANCH" \
         "$CX_REPO_URL" "$CX_SHARE" || {
         err "failed to clone $CX_REPO_URL"
@@ -780,8 +819,11 @@ do_uninstall() {
   hdr "Uninstalling"
 
   if [ -d "$CX_SHARE" ]; then
-    rm -rf "$CX_SHARE"
-    row ok "tree" "removed $CX_SHARE"
+    if remove_tree; then
+      row ok "tree" "removed $CX_SHARE"
+    else
+      row ok "tree" "removed cx from $CX_SHARE; this server's projects and sessions stay there"
+    fi
   else
     row info "tree" "not present"
   fi
