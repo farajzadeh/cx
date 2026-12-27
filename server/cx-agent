@@ -143,6 +143,22 @@ _mtime() {
   esac
 }
 
+# _mtimes — "<mtime> <path>" for each NUL-ended path on stdin, in order.
+# One stat for many files: asking _mtime for each costs two forks a file. A
+# path that does not exist is left out.
+_mtimes() {
+  local f m
+  case "$_STAT" in
+    gnu) xargs -0 stat -c '%Y %n' -- 2>/dev/null || true ;; # portable-ok: guarded by probe
+    bsd) xargs -0 stat -f '%m %N' -- 2>/dev/null || true ;;
+    *)
+      while IFS= read -r -d '' f; do
+        m=$(_mtime "$f") && printf '%s %s\n' "$m" "$f"
+      done || true
+      ;;
+  esac
+}
+
 # mkdir is atomic on every POSIX filesystem; flock is Linux-only.
 _lock() {
   local i=0
@@ -452,7 +468,7 @@ _find_claude() {
 # _session_dir_name PATH — just the encoded directory name.
 #
 # The single place this transformation is written down. It used to be spelled
-# out twice — here and in _derive_dir — and the copies disagreed about the dot,
+# out twice — here and in what is now _list_join — and the copies disagreed about the dot,
 # so `cx ls` reported no history for exactly the directories `cx open` could
 # still find it in. One function, two callers.
 _session_dir_name() {
@@ -479,21 +495,26 @@ _session_dir() {
 # Scanning once for the entire host rather than once per project is what keeps
 # `list` at O(1) subprocesses instead of O(projects).
 _scan_sessions() {
-  local base="$CX_CLAUDE_DIR/projects" d f name count newest m
+  local base="$CX_CLAUDE_DIR/projects" d
   [ -d "$base" ] || return 0
-  for d in "$base"/*/; do
-    [ -d "$d" ] || continue
-    name=$(basename "$d")
-    count=0
-    newest=0
-    for f in "$d"*.jsonl; do
-      [ -e "$f" ] || continue
-      count=$((count + 1))
-      m=$(_mtime "$f" 2>/dev/null || printf 0)
-      [ "${m:-0}" -gt "$newest" ] && newest="$m"
+  {
+    for d in "$base"/*/; do
+      [ -d "$d" ] || continue
+      d="${d%/}"
+      printf 'D %s\n' "${d##*/}"
     done
-    printf '%s\t%s\t%s\n' "$name" "$count" "$newest"
-  done
+    printf '%s\0' "$base"/*/*.jsonl | _mtimes
+  } | CX_SCAN_BASE="$base/" awk '
+    BEGIN { skip = length(ENVIRON["CX_SCAN_BASE"]) }
+    /^D / { name = substr($0, 3); order[++n] = name; count[name] = 0; newest[name] = 0; next }
+    /^[0-9]+ / {
+      name = substr($0, index($0, " ") + 1 + skip)
+      sub(/\/.*/, "", name)
+      if (!(name in count)) next
+      count[name]++
+      if ($1 + 0 > newest[name]) newest[name] = $1 + 0
+    }
+    END { for (i = 1; i <= n; i++) printf "%s\t%d\t%.0f\n", order[i], count[order[i]], newest[order[i]] }'
 }
 
 # _newest_session_id DIR — the most recently touched conversation id for DIR.
@@ -503,20 +524,14 @@ _scan_sessions() {
 # its basename). Like everything else in this section it is allowed to fail;
 # the caller then generates a fresh id instead.
 _newest_session_id() {
-  local d f best="" bestm=0 m
+  local d best
   d=$(_session_dir "$1")
   [ -d "$d" ] || return 1
-  for f in "$d"/*.jsonl; do
-    [ -e "$f" ] || continue
-    m=$(_mtime "$f" 2>/dev/null || printf 0)
-    if [ "${m:-0}" -gt "$bestm" ]; then
-      bestm="$m"
-      best="$f"
-    fi
-  done
+  best=$(printf '%s\0' "$d"/*.jsonl | _mtimes |
+    awk '$1 + 0 > m { m = $1 + 0; best = substr($0, index($0, " ") + 1) } END { print best }')
   [ -n "$best" ] || return 1
-  f=$(basename "$best")
-  printf '%s' "${f%.jsonl}"
+  best="${best##*/}"
+  printf '%s' "${best%.jsonl}"
 }
 
 # ---------------------------------------------------------------------------
@@ -791,60 +806,69 @@ _session_uuid_ensure() {
 # list
 # ---------------------------------------------------------------------------
 
-# Set by cmd_list before it calls _derive_dir / _live_count. Globals rather
-# than arguments because the session scan is one large string and every project
-# and worktree needs it; passing it per call would copy it dozens of times.
+# Set by cmd_list before it calls _list_join. Globals rather than arguments,
+# because each is a whole table.
+_LIVE_UNITS=""
 _SESSION_SCAN=""
 _STORE_PRESENT=false
-_LIVE_UNITS=""
 
-# _derive_dir PATH WANT_GIT — branch TAB dirty TAB sessions TAB last_active.
+# _unit_git PATH BRANCH WANT_GIT — sets _UG_BRANCH and _UG_DIRTY.
 #
-# Shared by projects and worktrees: both are ordinary working directories as
-# far as git and the Claude session store are concerned.
-_derive_dir() {
-  local path="$1" want_git="$2" branch="" dirty="" scount="" slast="" enc row
-
+# BRANCH is what git already told us, empty when HEAD is detached; only then is
+# git asked again, for a short sha. Sets globals instead of printing, because a
+# server can hold hundreds of worktrees and a $(...) for each is a fork each.
+_unit_git() {
+  _UG_BRANCH=""
+  _UG_DIRTY=""
   # `-e` not `-d`: a worktree's .git is a FILE containing a gitdir: pointer, so
   # a -d test silently reports every worktree as "not a repository".
-  if [ -n "$path" ] && [ -e "$path/.git" ]; then
-    # symbolic-ref first: it names the branch even before the first commit,
-    # where rev-parse --abbrev-ref just reports the literal "HEAD". A fresh
-    # `cx new` project has no commits, so that is the common case.
-    # Falling back to a short sha covers detached HEAD.
-    branch=$(git -C "$path" symbolic-ref --short HEAD 2>/dev/null ||
-      git -C "$path" rev-parse --short HEAD 2>/dev/null || printf '')
-    if [ "$want_git" = 1 ]; then
-      # Expensive on large repos: stats the whole worktree. Opt-in only.
-      if [ -n "$(git -C "$path" status --porcelain 2>/dev/null | head -1)" ]; then
-        dirty=1
-      else
-        dirty=0
-      fi
-    fi
+  if [ -z "$1" ] || [ ! -e "$1/.git" ]; then return 0; fi
+  _UG_BRANCH="$2"
+  if [ -z "$2" ]; then
+    _UG_BRANCH=$(git -C "$1" rev-parse --short HEAD 2>/dev/null) || _UG_BRANCH=""
   fi
-
-  if [ "$_STORE_PRESENT" = true ] && [ -n "$path" ]; then
-    enc=$(_session_dir_name "$path")
-    row=$(printf '%s\n' "$_SESSION_SCAN" | awk -F'\t' -v k="$enc" '$1 == k {print $2 "\t" $3; exit}')
-    if [ -n "$row" ]; then
-      scount="${row%%	*}"
-      slast="${row##*	}"
-    else
-      # The store exists but this directory has no history yet: genuinely zero,
-      # as opposed to "we cannot tell".
-      scount=0
-      slast=0
-    fi
+  [ "$3" = 1 ] || return 0
+  # Expensive on large repos: stats the whole worktree. Opt-in only.
+  _UG_DIRTY=0
+  if [ -n "$(git -C "$1" status --porcelain 2>/dev/null | head -1)" ]; then
+    _UG_DIRTY=1
   fi
-
-  printf '%s\t%s\t%s\t%s' "$branch" "$dirty" "$scount" "$slast"
 }
 
-# _live_count UNIT — how many tmux sessions are running for a unit.
-# UNIT is the tmux-mangled form, because that is what tmux reported.
-_live_count() {
-  printf '%s\n' "$_LIVE_UNITS" | awk -F'\t' -v u="$1" '$1 == u { n++ } END { print n + 0 }'
+# _list_join — adds conversations and live sessions to every unit in one pass.
+# stdin, one unit a line:  name, worktree, path, branch, dirty, merged
+# stdout, same order:      the same, then sessions, last_active, live
+# All tab-separated.
+#
+# One pass over four tables, whatever the number of units: looking each unit up
+# on its own cost a dozen processes a worktree, and over a minute in all on a
+# server with 260 of them.
+_list_join() {
+  local units
+  units=$(cat)
+  [ -n "$units" ] || return 0
+  {
+    printf '%s\n' "$_SESSION_SCAN" | sed 's/^/S	/'
+    printf '%s\n' "$_LIVE_UNITS" | sed 's/^/L	/'
+    printf '%s\n' "$units" | cut -f3 | _session_dir_names | sed 's/^/E	/'
+    printf '%s\n' "$units" | sed 's/^/U	/'
+  } | awk -F'\t' -v OFS='\t' -v store="$_STORE_PRESENT" '
+    $1 == "S" { count[$2] = $3; last[$2] = $4; next }
+    $1 == "L" { live[$2]++; next }
+    $1 == "E" { enc[++e] = $2; next }
+    {
+      k = enc[++u]
+      unit = ($3 == "") ? $2 : $2 "/" $3
+      gsub(/\./, "_", unit)
+      # No row for a directory: the store exists but has no history there yet.
+      # That is zero, as opposed to "we cannot tell", which is empty.
+      n = ""; t = ""
+      if (store == "true" && $4 != "") {
+        n = count[k] + 0
+        t = (k in last) ? last[k] : 0
+      }
+      print $2, $3, $4, $5, $6, $7, n, t, live[unit] + 0
+    }'
 }
 
 cmd_list() {
@@ -882,33 +906,53 @@ cmd_list() {
   [ -d "$CX_CLAUDE_DIR/projects" ] && _STORE_PRESENT=true
 
   # Derived facts as TSV, merged by a single jq invocation below.
-  local derived="" wt_derived="" name path nlive wname wpath wline wbranch mainref
-  while IFS= read -r name; do
+  local units="" name path wname wpath wbranch mainref merged m
+  local tab="	" # once: a $(printf) in each read's IFS is a fork a line
+  while IFS="$tab" read -r name path; do
     [ -n "$name" ] || continue
-    path=$(_project_path "$name")
-
-    nlive=$(_live_count "$(_tmux_slug "$name")")
-    derived="$derived$name	$(_derive_dir "$path" "$want_git")	$nlive
+    wbranch=""
+    if [ -n "$path" ] && [ -e "$path/.git" ]; then
+      # symbolic-ref names the branch even before the first commit, where
+      # rev-parse --abbrev-ref just reports the literal "HEAD". A fresh
+      # `cx new` project has no commits, so that is the common case.
+      wbranch=$(git -C "$path" symbolic-ref --short HEAD 2>/dev/null) || wbranch=""
+    fi
+    _unit_git "$path" "$wbranch" "$want_git"
+    units="$units$name		$path	$_UG_BRANCH	$_UG_DIRTY	
 "
 
-    # Worktrees, straight from git. One extra subprocess per project, and it
-    # only reads .git/worktrees rather than touching the working tree.
-    [ -n "$path" ] || continue
+    # Worktrees, straight from git, with every merged branch asked for at once:
+    # a few subprocesses per project and none per worktree.
+    if [ -z "$path" ] || [ ! -e "$path/.git" ]; then continue; fi
+    merged=""
     mainref=$(git -C "$path" rev-parse --verify -q HEAD 2>/dev/null) || mainref=""
-    while IFS="$(printf '\t')" read -r wname wpath wbranch; do
+    if [ -n "$mainref" ]; then
+      merged=$(git -C "$path" for-each-ref --merged "$mainref" \
+        --format='<%(refname)>' refs/heads 2>/dev/null) || merged=""
+    fi
+    while IFS="$tab" read -r wname wpath wbranch; do
       [ -n "$wname" ] || continue
-      nlive=$(_live_count "$(_tmux_slug "$name/$wname")")
-      # _derive_dir recomputes the branch rather than trusting the porcelain
-      # one, because it is the path that also handles a detached HEAD.
-      wline=$(_derive_dir "$wpath" "$want_git")
-      wt_derived="$wt_derived$name	$wname	$wpath	$wline	$nlive	$(_worktree_merged "$path" "$wbranch" "$mainref")
+      m=false
+      if [ -n "$wbranch" ]; then
+        # The brackets keep feature/a from matching feature/ab.
+        case "$merged" in *"<refs/heads/$wbranch>"*) m=true ;; esac
+      fi
+      _unit_git "$wpath" "$wbranch" "$want_git"
+      units="$units$name	$wname	$wpath	$_UG_BRANCH	$_UG_DIRTY	$m
 "
     done <<EOF
 $(_worktrees_tsv "$path")
 EOF
   done <<EOF
-$(jq -r '.projects[].name' "$CX_REGISTRY" 2>/dev/null)
+$(jq -r '.projects[] | [.name, .path // ""] | join("\t")' "$CX_REGISTRY" 2>/dev/null)
 EOF
+
+  local joined derived wt_derived
+  joined=$(printf '%s' "$units" | _list_join)
+  derived=$(printf '%s\n' "$joined" |
+    awk -F'\t' -v OFS='\t' 'NF && $2 == "" { print $1, $4, $5, $7, $8, $9 }')
+  wt_derived=$(printf '%s\n' "$joined" |
+    awk -F'\t' -v OFS='\t' 'NF && $2 != "" { print $1, $2, $3, $4, $5, $7, $8, $9, $6 }')
 
   jq -c --arg derived "$derived" \
     --arg wt "$wt_derived" \

@@ -48,6 +48,7 @@ bash test/unit/peek.test.sh                # peek's client half, against new and
 bash test/unit/sessions.test.sh            # attach sharing, and cx-agent forget
 bash test/unit/onstop.test.sh              # goals that drive themselves, and what they refuse
 bash test/unit/worktree.test.sh            # merged worktrees, against real git
+bash test/unit/list.test.sh                # cx-agent list: its facts, and that it stays cheap
 bash test/unit/jump.test.sh                # cx jump, against a stubbed tmux
 bash test/unit/statusbar.test.sh           # the server's tmux bar: statusline and tmux-status
 bash test/unit/pick.test.sh                # the interactive picker, fzf-less
@@ -888,7 +889,7 @@ Four properties are relied on, all verified against a real store:
 1. **the directory name is the absolute path with every character outside
    `[A-Za-z0-9-]` replaced by `-`** — not just the slashes. `_session_dir_name`
    is the one place this is written down, and it is one place because it used
-   to be two: a slashes-only copy in `_derive_dir` meant `cx ls` reported no
+   to be two: a slashes-only copy in the list meant `cx ls` reported no
    history for every worktree cx has ever made, since they all live under
    `.worktrees` and the dot never got encoded. `_session_dir_names`, which
    encodes many paths in one process for `usage`, takes its character class

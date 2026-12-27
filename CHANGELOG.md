@@ -13,6 +13,12 @@ release sets both to the same number. After upgrading the client, run
 
 ## [Unreleased]
 
+### Fixed
+
+- `cx ls` on a server with thousands of conversations: the agent reads all
+  their dates in one go instead of starting a program for each. With 6,800
+  conversations the scan went from over a minute to half a second.
+
 ## [0.9.1] - 2026-12-27
 
 ### Behaviour changes
