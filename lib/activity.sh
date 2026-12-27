@@ -311,13 +311,14 @@ cx_activity_color() {
 # of detail that gets "simplified" back into a bug when it is written twice.
 cx_activity_rows() {
   local host="$1" file="$2" now="$3"
-  local target alive shell attached uuid present last_role last_stop mtime created
-  local cstatus ckind event hooked chat quiet age state sf
+  local alive shell uuid present last_role last_stop mtime
+  local cstatus ckind event hooked chat quiet state sf d nr rc=0
 
   # The state is written to a file and read back rather than taken with
   # $(...): a command substitution forks, once per session, and on a server
   # with 1,600 saved sessions those forks were most of a 20-second cx peek.
-  sf=$(mktemp "${TMPDIR:-/tmp}/cx-state.XXXXXX") || return 1
+  d=$(mktemp -d "${TMPDIR:-/tmp}/cx-state.XXXXXX") || return 1
+  sf="$d/state"
 
   # Every field is emitted with a "-" placeholder when it is absent, and the
   # placeholder is not decoration. TAB IS IFS WHITESPACE: with IFS set to it,
@@ -330,40 +331,7 @@ cx_activity_rows() {
   #
   # The rows printed below keep the same convention for the same reason: their
   # last two columns are routinely empty.
-  while IFS='	' read -r target alive shell attached uuid present last_role last_stop mtime created cstatus ckind event hooked chat; do
-    [ -n "$target" ] || continue
-
-    [ "$uuid" = - ] && uuid=""
-    [ "$last_role" = - ] && last_role=""
-    [ "$last_stop" = - ] && last_stop=""
-    [ "$cstatus" = - ] && cstatus=""
-    [ "$ckind" = - ] && ckind=""
-    [ "$event" = - ] && event=""
-    [ "$chat" = - ] && chat=""
-
-    quiet=""
-    age=""
-    [ "$mtime" != - ] && quiet=$((now - mtime))
-    [ "$created" != - ] && age=$((now - created))
-
-    # Most sessions on a long-lived server are over: not running, no chat
-    # holding them, not a background Claude. cx_activity_state calls every
-    # one of those `dead` before it looks at anything else, so say so here
-    # without the call and the file round trip, which over 1,600 sessions
-    # was most of the loop. Anything else goes to the classifier.
-    if [ "$alive" != true ] && [ -z "$chat" ] && [ "$ckind" != bg ]; then
-      state=dead
-    else
-      cx_activity_state "$alive" "$shell" "$uuid" "$present" \
-        "$last_role" "$last_stop" "$quiet" "$cstatus" "$ckind" "$event" "$hooked" "$chat" >"$sf"
-      state=""
-      IFS= read -r state <"$sf" || :
-    fi
-
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "$host" "$target" "$state" "$attached" "${quiet:--}" "${age:--}"
-  done <<EOF
-$(jq -r '
+  jq -r '
     # "-" rather than "" for anything absent: see the note on IFS above.
     def f: if . == null or . == "" then "-" else tostring end;
     .sessions[]?
@@ -388,7 +356,48 @@ $(jq -r '
         (.hooks | tostring),
         # From agent 0.6.0 on: set only while a cx chat holds the session.
         (.chat.pending       | f)
-      ] | @tsv' "$file" 2>/dev/null)
-EOF
-  rm -f "$sf"
+      ] | @tsv' "$file" >"$d/rows" 2>/dev/null || :
+
+  # Most sessions on a long-lived server are over: not running, no chat
+  # holding them, not a background Claude. cx_activity_state calls every one
+  # of those `dead` before it looks at anything else, so the last awk below
+  # says so without going through the shell, where 4,800 of them took over a
+  # second. Only the others are classified here, one line each: row number,
+  # state.
+  awk -F'\t' '$1 != "" && ($2 == "true" || $15 != "-" || $12 == "bg") { print NR "\t" $0 }' \
+    "$d/rows" >"$d/todo"
+  while IFS='	' read -r nr _ alive shell _ uuid present last_role last_stop mtime _ cstatus ckind event hooked chat; do
+    [ "$uuid" = - ] && uuid=""
+    [ "$last_role" = - ] && last_role=""
+    [ "$last_stop" = - ] && last_stop=""
+    [ "$cstatus" = - ] && cstatus=""
+    [ "$ckind" = - ] && ckind=""
+    [ "$event" = - ] && event=""
+    [ "$chat" = - ] && chat=""
+
+    quiet=""
+    [ "$mtime" != - ] && quiet=$((now - mtime))
+
+    cx_activity_state "$alive" "$shell" "$uuid" "$present" \
+      "$last_role" "$last_stop" "$quiet" "$cstatus" "$ckind" "$event" "$hooked" "$chat" >"$sf"
+    state=""
+    IFS= read -r state <"$sf" || :
+    printf '%s\t%s\n' "$nr" "$state"
+  done <"$d/todo" >"$d/states"
+
+  _CX_AR_STATES="$d/states" _CX_AR_HOST="$host" awk -F'\t' -v now="$now" '
+    function since(t) { return t == "-" ? "-" : sprintf("%d", now - t) }
+    BEGIN {
+      host = ENVIRON["_CX_AR_HOST"]
+      while ((getline l < ENVIRON["_CX_AR_STATES"]) > 0) {
+        i = index(l, "\t")
+        S[substr(l, 1, i - 1)] = substr(l, i + 1)
+      }
+    }
+    $1 != "" {
+      printf "%s\t%s\t%s\t%s\t%s\t%s\n", \
+        host, $1, ((NR in S) ? S[NR] : "dead"), $4, since($9), since($10)
+    }' "$d/rows" || rc=$?
+  rm -rf "$d"
+  return "$rc"
 }

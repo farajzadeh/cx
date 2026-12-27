@@ -1877,13 +1877,10 @@ _tmux_rows() {
 # a dot (see _validate_label), so only this one component needs the lookup.
 _project_slug_map() {
   _registry_ensure
-  local pname
-  while IFS= read -r pname; do
-    [ -n "$pname" ] || continue
-    printf '%s\t%s\n' "$(_tmux_slug "$pname")" "$pname"
-  done <<EOF
-$(jq -r '.projects[].name' "$CX_REGISTRY" 2>/dev/null)
-EOF
+  # The dots go inside jq rather than through _tmux_slug, which would be two
+  # processes per project on every call.
+  jq -r '.projects[].name | select(. != null and . != "")
+    | (split(".") | join("_")) + "\t" + .' "$CX_REGISTRY" 2>/dev/null || :
 }
 
 # cmd_sessions — live cx sessions on this host.
@@ -2179,11 +2176,35 @@ _observe_load() {
 # at the moment the file records. Two real files on the machine this was
 # written on passed `kill -0` for pids that had been reused by something else.
 _observe_claude() {
-  local d="$CX_CLAUDE_DIR/sessions" f row sid tmx st at kind pid start bridge
+  local d="$CX_CLAUDE_DIR/sessions" f rows="" sid tmx st at kind pid start bridge
+  local files
   [ -d "$d" ] || return 0
-  for f in "$d"/*.json; do
-    [ -f "$f" ] || continue
-    row=$(jq -r '
+  files=("$d"/*.json)
+  [ -f "${files[0]}" ] || return 0
+  # One jq for all of them. It stops at the first file it cannot parse (one
+  # caught half-written, or removed since the listing), and then each is read
+  # alone, so that a bad one costs its own row and no other.
+  rows=$(_observe_claude_rows "${files[@]+"${files[@]}"}") || {
+    rows=""
+    for f in "${files[@]+"${files[@]}"}"; do
+      f=$(_observe_claude_rows "$f") || continue
+      rows="$rows$f
+"
+    done
+  }
+  while IFS='	' read -r sid tmx st at kind pid start bridge; do
+    [ -n "$sid" ] || continue
+    _proc_started "$pid" "$start" || continue
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$sid" "$tmx" "$st" "$at" "$kind" "$pid" "${bridge:--}"
+  done <<EOF
+$rows
+EOF
+}
+
+# _observe_claude_rows FILE... — the fields above plus the process start, as
+# the files give them, unchecked.
+_observe_claude_rows() {
+  jq -r '
       select(type == "object" and (.sessionId | type) == "string" and (.pid | type) == "number")
       | def f: if . == null or . == "" then "-" else tostring end;
       [ .sessionId,
@@ -2194,14 +2215,7 @@ _observe_claude() {
         (.pid | tostring),
         (.procStart | f),
         (.bridgeSessionId | f)
-      ] | @tsv' "$f" 2>/dev/null) || continue
-    [ -n "$row" ] || continue
-    IFS='	' read -r sid tmx st at kind pid start bridge <<EOF
-$row
-EOF
-    _proc_started "$pid" "$start" || continue
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$sid" "$tmx" "$st" "$at" "$kind" "$pid" "${bridge:--}"
-  done
+      ] | @tsv' "$@" 2>/dev/null
 }
 
 # _proc_started PID START — true when PID is running and, where /proc can say,
@@ -2451,6 +2465,46 @@ _observe_stat() {
   return "$rc"
 }
 
+# _observe_facts ROWS LIVE CHATS FORCED UNREAD — the facts of every session, in
+# the order of ROWS (_observe_stat's rows, in a file). LIVE holds the ones
+# cmd_observe worked out itself, "row number TAB facts"; the rest are filled
+# in here.
+#
+# _observe_facts ROWS "" CHATS FORCED UNREAD — with no LIVE, the rows
+# cmd_observe has to work out itself, each behind its row number.
+#
+# The split is what keeps --all affordable. On a real server 4,779 of 4,797
+# sessions were finished: no tmux, no chat, a conversation on disk that is not
+# going to be read (UNREAD=1). Everything about one of those is already in its
+# row, and taking each through the shell loop was most of observe's time.
+# CHATS names the conversations with a chat directory, one a line: whether a
+# chat still holds one is for the loop to find out.
+_observe_facts() {
+  _OF_LIVE="$2" _OF_CHATS="$3" _OF_FORCED="$4" _OF_UNREAD="$5" awk -F'\t' '
+    function v(x) { return x == "-" ? "" : x }
+    BEGIN {
+      live = ENVIRON["_OF_LIVE"]; unread = ENVIRON["_OF_UNREAD"]
+      while ((getline l < ENVIRON["_OF_CHATS"]) > 0) chat[l] = 1
+      n = split(ENVIRON["_OF_FORCED"], P, "\n")
+      for (i = 1; i <= n; i++) if (P[i] != "") forced[P[i]] = 1
+      if (live != "") while ((getline l < live) > 0) {
+        i = index(l, "\t")
+        F[substr(l, 1, i - 1)] = substr(l, i + 1)
+      }
+    }
+    $1 == "" { next }
+    {
+      over = (unread == "1" && $8 != "true" && !($6 in chat) && !($1 in forced))
+      if (live == "") { if (!over) print NR "\t" $0; next }
+      if (!over) { if (NR in F) print F[NR]; next }
+      # Pinned, never used, and stopped: see the same test in cmd_observe.
+      if ($23 == "-") next
+      printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s/%s.jsonl\t%s\t%s\t%s\t%s\t%s\t%s\t%s\tfalse\ttrue\ttrue\t%s\t%s\t%s\t%s\t\t\t\t%s\t\t\t%s\t%s\t%s\t%s\t\n", \
+        $1, v($2), v($3), v($4), v($5), $7, $6, $13, $6, v($10), v($11), v($12), \
+        $23, v($24), $8, $9, v($14), v($15), v($16), v($17), $18, $19, v($20), v($21), v($22)
+    }' "$1"
+}
+
 cmd_observe() {
   local name="" wt="" label="" all=0 tail_n=6 units="" picks=""
   while [ $# -gt 0 ]; do
@@ -2552,7 +2606,7 @@ EOF
   resolved=$(_observe_resolve "$slugs" "$rows" "$wts" "$(_observe_claude)")
   resolved=$(_observe_stat "$resolved")
 
-  local ff rc=0 msgs="" m="" keep line
+  local ff fd nr f unread=0 rc=0 msgs="" m="" keep line
   local s proj w lbl dir uuid tname alive att created activity pcmd sdir
   local cstatus cat ckind cpid estate eat evia hooked rcpin rcname permm bridge
   local tfile present seen shell mtime bytes tempty
@@ -2561,10 +2615,22 @@ EOF
   # The facts go straight to a file, a line per session. Appended to a shell
   # variable instead, they cost 15 seconds over 1,600 sessions: bash copies
   # the whole string on every append.
-  ff=$(mktemp "${TMPDIR:-/tmp}/cx-facts.XXXXXX") || return 1
+  fd=$(mktemp -d "${TMPDIR:-/tmp}/cx-facts.XXXXXX") || return 1
+  ff="$fd/facts"
   [ "$keep" -ge 1 ] || keep=1
 
-  while IFS='	' read -r s proj w lbl dir uuid tname alive att created activity pcmd sdir cstatus cat ckind cpid hooked rcpin rcname permm bridge tmt tby; do
+  # Only with --all, where a finished session's conversation is not read.
+  # See _observe_facts.
+  if [ "$all" = 1 ] && { [ "$tail_n" = 0 ] || [ "$wide" = 1 ]; }; then unread=1; fi
+  printf '%s\n' "$resolved" >"$fd/rows"
+  for f in "$CX_CHAT_DIR"/*/; do
+    [ -d "$f" ] || continue
+    f="${f%/}"
+    printf '%s\n' "${f##*/}"
+  done >"$fd/chats"
+  _observe_facts "$fd/rows" "" "$fd/chats" "$picks" "$unread" >"$fd/todo"
+
+  while IFS='	' read -r nr s proj w lbl dir uuid tname alive att created activity pcmd sdir cstatus cat ckind cpid hooked rcpin rcname permm bridge tmt tby; do
     [ -n "$s" ] || continue
     [ "$proj" = - ] && proj=""
     [ "$w" = - ] && w=""
@@ -2697,10 +2763,9 @@ EOF
       fi
     fi
 
-    printf '%s\n' "$s	$proj	$w	$lbl	$dir	$tname	$uuid	$tfile	$created	$activity	$pcmd	$mtime	$bytes	$alive	$att	$shell	$present	$seen	$cstatus	$cat	$ckind	$cpid	$estate	$eat	$evia	$hooked	$chatpid	$chatpend	$rcpin	$rcname	$permm	$bridge	$tempty" >&9
-  done 9>"$ff" <<EOF
-$resolved
-EOF
+    printf '%s\n' "$nr	$s	$proj	$w	$lbl	$dir	$tname	$uuid	$tfile	$created	$activity	$pcmd	$mtime	$bytes	$alive	$att	$shell	$present	$seen	$cstatus	$cat	$ckind	$cpid	$estate	$eat	$evia	$hooked	$chatpid	$chatpend	$rcpin	$rcname	$permm	$bridge	$tempty" >&9
+  done 9>"$fd/live" <"$fd/todo"
+  _observe_facts "$fd/rows" "$fd/live" "$fd/chats" "$picks" "$unread" >"$ff"
 
   # One jq for the whole answer. Messages arrive on stdin rather than as an
   # --arg: a single argument is capped at 128 KB on Linux, and a --tail 8 over
@@ -2788,7 +2853,8 @@ EOF
               # /remote-control by hand. The id is checked for shape before it
               # becomes part of a URL.
               remote_control: (($f[31] // "") as $b
-                | ($b | test("^session_[A-Za-z0-9_-]+$")) as $ok
+                # Most have none, and a regex per session adds up.
+                | ($b != "" and ($b | test("^session_[A-Za-z0-9_-]+$"))) as $ok
                 | {
                     enabled: (($f[28] // "") == "true" or $ok),
                     name:    (($f[29] // "") | cell),
@@ -2798,7 +2864,7 @@ EOF
               tail: (if $tail_n <= 0 then [] else $m[-$tail_n:] end)
             }))
       }' || rc=$?
-  rm -f "$ff"
+  rm -rf "$fd"
   return "$rc"
 }
 
@@ -3380,8 +3446,8 @@ _statusline_own() {
   if [ -n "${1:-}" ]; then
     files=("$1/.claude/settings.local.json" "$1/.claude/settings.json")
   fi
-  files=("${files[@]+"${files[@]}"}" "$CX_CLAUDE_DIR/settings.json")
-  for f in "${files[@]+"${files[@]}"}"; do
+  files=("${files[@]+"${files[@]+"${files[@]}"}"}" "$CX_CLAUDE_DIR/settings.json")
+  for f in "${files[@]+"${files[@]+"${files[@]}"}"}"; do
     [ -r "$f" ] || continue
     cmd=$(jq -r '.statusLine // empty
       | select(type == "object" and .type == "command")

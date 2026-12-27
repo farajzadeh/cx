@@ -39,6 +39,8 @@ if ! cx_have jq; then
 fi
 
 NOW=$(cx_now)
+# Fixed, or a busy machine reports 61 seconds where the payload says 60.
+cx_now() { printf '%s' "$NOW"; }
 PAYLOAD=$(
   cat <<EOF
 {"sessions":[
@@ -126,6 +128,29 @@ assert_eq "$(state_of "$OUT" api@review tmux.attached)" true
 
 it "asks the agent for the tail a driver wants"
 assert_contains "$(cat "$TMP/agent.log")" "--tail 6"
+
+describe "cx peek — a server with thousands of finished sessions"
+
+it "takes no more steps in the shell for more of them"
+SMALL="$PAYLOAD"
+MANY=$(jq -c '.sessions += [range(0; 200) as $i | .sessions[2] | .target = "api@old\($i)"]' <<<"$PAYLOAD")
+steps() {
+  PAYLOAD="$1"
+  (
+    set -x
+    CX_JSON="$2" cmd_peek
+  ) 2>&1 >/dev/null | grep -c '^+'
+}
+assert_eq "$(steps "$MANY" 1)" "$(steps "$SMALL" 1)"
+
+it "nor for the table"
+assert_eq "$(steps "$MANY" 0)" "$(steps "$SMALL" 0)"
+
+it "and reports them all, in the agent's order"
+PAYLOAD="$MANY"
+assert_eq "$(peek_json | jq -c '[(.sessions | length), .sessions[3].target, .sessions[203].target, .sessions[203].state]')" \
+  '[204,"web","api@old199","dead"]'
+PAYLOAD="$SMALL"
 
 describe "cx peek <target> — narrowed on the server"
 

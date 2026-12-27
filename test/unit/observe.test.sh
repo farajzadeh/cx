@@ -16,6 +16,10 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd -P)"
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/cx-observe.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
+# Its own, so that looking for files left behind cannot find those of another
+# observe running on the same machine.
+export TMPDIR="$TMP/tmp"
+mkdir -p "$TMPDIR"
 export CX_DATA_DIR="$TMP/data" CX_CLAUDE_DIR="$TMP/claude"
 export CX_REGISTRY="$TMP/data/projects.json" CX_SESSIONS="$TMP/data/sessions.json"
 export CX_GOALS="$TMP/data/goals.json"
@@ -197,7 +201,58 @@ it "still answers --all"
 assert_eq "$(CX_SESSIONS="$BIG" cmd_observe --all --tail 0 2>&1 | targets)" "api,api@review,apiary,my.app"
 
 it "leaves no temporary files behind"
-assert_eq "$(find "${TMPDIR:-/tmp}" -maxdepth 1 \( -name 'cx-observe.*' -o -name 'cx-facts.*' \) -newer "$BIG" 2>/dev/null | grep -v "^$TMP\$" | wc -l | tr -d ' ')" 0
+assert_eq "$(ls "$TMPDIR")" ""
+
+describe "observe — finished sessions, which are most of them"
+
+# With --all they are filled in without the shell loop, and --slug takes them
+# through it, so asking both ways compares the two.
+MANY="$TMP/many-sessions.json"
+jq '.sessions += {
+    "api@plain":   {uuid: "u-f1"},
+    "api@modes":   {uuid: "u-f2", perm_mode: "plan", hooks: true},
+    "api@rc":      {uuid: "u-f3", remote_control: true, rc_name: "web1:api@rc"},
+    "api@old":     {uuid: "u-f4", dangerous: true},
+    "api@chatted": {uuid: "u-f5"}}' "$CX_SESSIONS" >"$MANY"
+for u in 1 2 3 4 5; do transcript "$TMP/api" "u-f$u" end_turn; done
+mkdir -p "$CX_CHAT_DIR/u-f5" # a chat that is over leaves its directory
+
+it "says the same about each as asking about it alone"
+ALL=$(LC_ALL=C CX_SESSIONS="$MANY" cmd_observe --all --tail 0 | jq -c '.sessions[] | select(.tmux.alive | not)')
+ONE=$(for s in api@chatted api@modes api@old api@plain api@rc api@review apiary; do
+  CX_SESSIONS="$MANY" cmd_observe --slug "$s" --tail 0 | jq -c '.sessions[]'
+done)
+assert_eq "$ALL" "$ONE"
+
+it "and it is what was recorded"
+assert_eq "$(printf '%s\n' "$ALL" | jq -c 'select(.target == "api@modes" or .target == "api@rc") | [.perm_mode, .hooks, .remote_control.enabled, .remote_control.name]')" \
+  '["plan",true,false,null]
+[null,false,true,"web1:api@rc"]'
+
+it "keeps every session in order, running or not"
+assert_eq "$(CX_SESSIONS="$MANY" cmd_observe --all --tail 0 | targets)" \
+  "$(LC_ALL=C CX_SESSIONS="$MANY" cmd_observe --all --tail 0 | jq -r '[.sessions[].target] | join(",")')"
+
+it "takes no more steps in the shell for more of them"
+# Counted as traced commands. On a server with 4,800 sessions, a loop over
+# the finished ones was most of what observe cost.
+steps() {
+  (
+    set -x
+    CX_SESSIONS="$1" cmd_observe --all --tail 0
+  ) 2>&1 >/dev/null | grep -c '^+'
+}
+MORE="$TMP/more-sessions.json"
+jq '.sessions += ([range(0; 40) | {key: "api@more-\(.)", value: {uuid: "u-more-\(.)"}}] | from_entries)' "$MANY" >"$MORE"
+i=0
+while [ "$i" -lt 40 ]; do
+  transcript "$TMP/api" "u-more-$i" end_turn
+  i=$((i + 1))
+done
+assert_eq "$(steps "$MORE")" "$(steps "$MANY")"
+
+it "and those more are really there"
+assert_eq "$(CX_SESSIONS="$MORE" cmd_observe --all --tail 0 | jq '[.sessions[] | select(.target | startswith("api@more-"))] | length')" 40
 
 describe "observe — what Claude and its hooks report"
 
@@ -241,6 +296,7 @@ else
 fi
 
 it "survives a status file that is not JSON"
+# The files are read together, and one bad one must cost only itself.
 assert_eq "$(target api | jq -r .target)" api
 
 it "reports what the hooks last said, while the session is up"

@@ -436,6 +436,15 @@ Five commands, and the split between them is invariant 11 made concrete:
   neither running nor has a conversation: a member nobody opened is still a
   member.
 
+  **Nothing may cost a shell step per finished session.** They are nearly all
+  of the list (4,779 of 4,797 on one real server), and over ssh on a busy
+  machine each CPU second took about three. So `_observe_facts` in the agent
+  and `cx_activity_rows` / `_peek_rows` in the client fill those rows in with
+  awk, and only sessions that are running, held by a chat or asked for by
+  name go through the loop. A new fact in observe therefore has two places to
+  go: the loop's `printf`, and the one in `_observe_facts`. The tests compare
+  the two paths, and count traced shell steps rather than seconds.
+
   The table counts finished sessions instead of listing them (`--all` lists
   them); `--json` and a named target always show everything. **`cx forget`**
   drops one finished session's pin — exactly that slug, never its unit's

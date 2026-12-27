@@ -18,6 +18,10 @@ release sets both to the same number. After upgrading the client, run
 - `cx ls` on a server with thousands of conversations: the agent reads all
   their dates in one go instead of starting a program for each. With 6,800
   conversations the scan went from over a minute to half a second.
+- `cx peek` and `cx bar` on a server with thousands of finished sessions: the
+  agent and the client no longer go through those one at a time, and `cx peek
+  --json` reads the agent's answer fewer times. With 4,800 sessions it takes
+  less than half the CPU time, and prints exactly the same.
 
 ## [0.9.1] - 2026-12-27
 

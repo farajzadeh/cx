@@ -128,7 +128,7 @@ _peek_activity() {
 # user's setting and because a pure function is the only part of this that a
 # unit test can pin.
 _peek_rows() {
-  local host="$1" file="$2" now="$3" h target state attached quiet age modes
+  local host="$1" file="$2" now="$3" target state quiet age modes
 
   # MODE, per target, from the same payload in one jq: how the session was
   # started, as cx status shows it. Joined by target rather than by position,
@@ -141,49 +141,40 @@ _peek_rows() {
          ] | join("+") | if . == "" then "—" else . end)
       ] | @tsv' "$file" 2>/dev/null) || modes=""
 
-  # Nothing below may fork once per session: with 1,600 saved sessions on a
-  # server, a $(...) or an awk per row was most of a 20-second cx peek. The
-  # age goes through a file instead of a command substitution, and MODE is
-  # joined in one awk at the end.
-  local af mf who agecol rc=0
-  af=$(mktemp "${TMPDIR:-/tmp}/cx-age.XXXXXX") || return 1
-  mf=$(mktemp "${TMPDIR:-/tmp}/cx-modes.XXXXXX") || {
-    rm -f "$af"
+  # Nothing below may cost a step per finished session, which are nearly all
+  # of them: 4,779 of 4,797 on one real server. A dead session has no age to
+  # show (see _peek_age), so only the others go through the shell, and one
+  # awk puts the ages and the modes in at the end. Files, not the
+  # environment: a line per session would pass the 128 KiB limit on one
+  # environment value, as observe's lists once did.
+  local d rc=0
+  d=$(mktemp -d "${TMPDIR:-/tmp}/cx-peek.XXXXXX") || return 1
+  printf '%s\n' "$modes" >"$d/modes"
+  _peek_activity "$host" "$file" "$now" >"$d/rows" || {
+    rm -rf "$d"
     return 1
   }
-  # A file, not the environment: a line per session would pass the 128 KiB
-  # limit on one environment value, as observe's lists once did.
-  printf '%s\n' "$modes" >"$mf"
-  _peek_activity "$host" "$file" "$now" |
-    while IFS='	' read -r h target state attached quiet age; do
+  awk -F'\t' '$3 != "dead"' "$d/rows" |
+    while IFS='	' read -r _ target state _ quiet age; do
       # cx_activity_rows writes "-" for an absent number rather than an empty
       # column, so that a blank field cannot shift every later one left.
       [ "$quiet" = - ] && quiet=""
       [ "$age" = - ] && age=""
-      who='—'
-      [ "$attached" = true ] && who=you
-      # A dead session has no age to show (see _peek_age), and it is most
-      # of them: no call and no file round trip for it.
-      agecol='—'
-      if [ "$state" != dead ]; then
-        _peek_age "$quiet" "$age" "$state" >"$af"
-        agecol=""
-        IFS= read -r agecol <"$af" || :
-      fi
-
-      printf '%s\t%s\t%s\t%s\t%s\n' "$h" "$target" "$state" "$who" "$agecol"
-    done |
-    awk -F'\t' -v OFS='\t' '
-      # Not FNR == NR: an empty modes file would make every row look like one.
-      FILENAME == ARGV[1] {
-        if (!($1 in M)) M[$1] = $2
-        next
+      printf '%s\t%s\n' "$target" "$(_peek_age "$quiet" "$age" "$state")"
+    done >"$d/ages"
+  _PR_MODES="$d/modes" _PR_AGES="$d/ages" awk -F'\t' -v OFS='\t' '
+    function load(name, arr,    l, i, k) {
+      while ((getline l < ENVIRON[name]) > 0) {
+        i = index(l, "\t"); k = substr(l, 1, i - 1)
+        if (!(k in arr)) arr[k] = substr(l, i + 1)
       }
-      {
-        m = ($2 in M && M[$2] != "") ? M[$2] : "—"
-        print $1, $2, $3, m, $4, $5
-      }' "$mf" - || rc=$?
-  rm -f "$af" "$mf"
+    }
+    BEGIN { load("_PR_MODES", M); load("_PR_AGES", A) }
+    {
+      m = ($2 in M && M[$2] != "") ? M[$2] : "—"
+      print $1, $2, $3, m, ($4 == "true" ? "you" : "—"), (($2 in A) ? A[$2] : "—")
+    }' "$d/rows" || rc=$?
+  rm -rf "$d"
   return "$rc"
 }
 
@@ -331,8 +322,15 @@ EOF
   for h in $hosts; do
     safe=$(cx_sanitize "$h")
     if [ -s "$tmp/$safe.json" ] && jq -e . "$tmp/$safe.json" >/dev/null 2>&1; then
-      rows="$rows$(_peek_rows "$h" "$tmp/$safe.json" "$now")
+      # --json prints none of the table's columns: only the state cache reads
+      # these rows then, and it takes the first three, which are the same.
+      if [ "${CX_JSON:-0}" = 1 ]; then
+        rows="$rows$(_peek_activity "$h" "$tmp/$safe.json" "$now")
 "
+      else
+        rows="$rows$(_peek_rows "$h" "$tmp/$safe.json" "$now")
+"
+      fi
     elif [ -e "$tmp/$safe.fail" ] || [ ! -s "$tmp/$safe.json" ]; then
       # An agent that predates observe answers "unknown command", which is not
       # JSON — indistinguishable here from an unreachable host, so check.
@@ -429,46 +427,40 @@ EOF
 # with two dozen sessions was most of sixteen seconds, and it is the call a
 # driver makes on every pass.
 _peek_json() {
-  local hosts="$1" tmp="$2" now="$3" only="${4:-}" h safe
-  local rows host target state attached quiet age steer
-  {
-    for h in $hosts; do
-      safe=$(cx_sanitize "$h")
-      [ -s "$tmp/$safe.json" ] || continue
-      jq -e . "$tmp/$safe.json" >/dev/null 2>&1 || continue
-
-      rows=$(_peek_activity "$h" "$tmp/$safe.json" "$now")
-      # The observe answer on its first line, then one row per session, all
-      # on stdin. Built up in a variable and handed over as --arg, the rows
-      # cost bash a copy of the whole string per session (seconds, with 1,600
-      # sessions) and would one day pass the 128 KiB limit on one argument.
-      {
-        jq -c . "$tmp/$safe.json"
-        while IFS='	' read -r host target state attached quiet age; do
-          [ -n "$target" ] || continue
-          steer=false
-          cx_activity_is_steerable "$state" && steer=true
-          printf '%s\t%s\t%s\t%s\t%s\n' "$target" "$state" "$steer" "$quiet" "$age"
-        done <<EOF
-$rows
-EOF
-      } | jq -nRc --arg h "$h" --arg only "$only" '
-        (input | fromjson) as $obs
+  local hosts="$1" tmp="$2" now="$3" only="${4:-}" h safe s steer="" head
+  # Which states may be nudged, asked once per state rather than per session.
+  for s in idle working blocked fresh starting unknown dead; do
+    cx_activity_is_steerable "$s" && steer="$steer $s"
+  done
+  # The sessions come out of jq a line each and are joined as text. Reading
+  # them all into another jq only to wrap them parsed the whole answer again,
+  # megabytes of it on a server with thousands of sessions.
+  head=$(jq -nc --argjson now "$now" --argjson grace "$CX_IDLE_GRACE" \
+    '{observed_at: $now, idle_grace: $grace, sessions: []}') || return 1
+  printf '%s' "${head%]\}}"
+  for h in $hosts; do
+    safe=$(cx_sanitize "$h")
+    [ -s "$tmp/$safe.json" ] || continue
+    # Rows on stdin, never an --arg: they pass the 128 KiB limit on one
+    # argument. A payload that is not JSON fails the slurp and prints nothing.
+    _peek_activity "$h" "$tmp/$safe.json" "$now" |
+      jq -nRc --arg h "$h" --arg only "$only" --arg steer "$steer" \
+        --slurpfile obs "$tmp/$safe.json" '
+        ($steer | split(" ") | map(select(length > 0) | {key: ., value: true}) | from_entries) as $can
         | ([inputs
             | select(length > 0)
             | split("\t")
-            | {key: .[0], value: {
-                state:     .[1],
-                steerable: (.[2] == "true"),
-                quiet:     (if .[3] == "-" then null else (.[3] | tonumber) end),
-                age:       (if .[4] == "-" then null else (.[4] | tonumber) end)
+            | {key: .[1], value: {
+                state:     .[2],
+                steerable: ($can[.[2]] == true),
+                quiet:     (if .[4] == "-" then null else (.[4] | tonumber) end),
+                age:       (if .[5] == "-" then null else (.[5] | tonumber) end)
               }}]
            | from_entries) as $r
-        | $obs.sessions[]?
+        | $obs[0].sessions[]?
         | select($only == "" or .target == $only or (.target | startswith($only + "@")))
         | . + {host: $h} + ($r[.target] // {state: "unknown", steerable: false, quiet: null, age: null})
-        ' 2>/dev/null
-    done
-  } | jq -sc --argjson now "$now" --argjson grace "$CX_IDLE_GRACE" \
-    '{observed_at: $now, idle_grace: $grace, sessions: .}'
+        ' 2>/dev/null || :
+  done | paste -sd, - | tr -d '\n'
+  printf ']}\n'
 }
