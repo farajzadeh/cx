@@ -14,6 +14,8 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd -P)"
 . "$ROOT/test/harness.sh"
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/cx-usage.XXXXXX")
+# Its real path: macOS's is behind a symlink, and git and Claude name real ones.
+TMP=$(cd "$TMP" && pwd -P)
 trap 'rm -rf "$TMP"' EXIT
 
 if ! command -v jq >/dev/null 2>&1; then

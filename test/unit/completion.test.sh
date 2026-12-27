@@ -75,7 +75,7 @@ comp() {
   COMPREPLY=()
   _cx
   [ "${#COMPREPLY[@]}" -gt 0 ] || return 0
-  printf '%s\n' "${COMPREPLY[@]+"${COMPREPLY[@]}"}" | sort | tr '\n' '|'
+  printf '%s\n' "${COMPREPLY[@]+"${COMPREPLY[@]}"}" | LC_ALL=C sort | tr '\n' '|'
 }
 
 has() {

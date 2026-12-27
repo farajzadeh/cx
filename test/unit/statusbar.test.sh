@@ -258,7 +258,11 @@ assert_eq "$(bar)" ""
 
 status_file "$PANE_PID" busy "" "$SID" 1
 it "ignores a status file left by an earlier process under the same pid"
-assert_not_contains "$(bar api@impl)" "working"
+if [ -r "/proc/$$/stat" ]; then
+  assert_not_contains "$(bar api@impl)" "working"
+else
+  skip "no /proc on this system"
+fi
 status_file "$PANE_PID" idle
 
 printf '{"version":1,"sessions":{"api@impl":{"uuid":"%s"}}}\n' "$SID" >"$CX_SESSIONS"

@@ -26,6 +26,8 @@ release sets both to the same number. After upgrading the client, run
   copy, deleted `~/.local/share/cx` whole. On a machine that is also a server,
   that is where the agent keeps its projects, sessions and goals. Only cx's
   own files are removed now.
+- `cx jump` on macOS never found a tab when more than one was open: its awk
+  refuses the way the list of tabs was passed.
 - `cx chat` lost lines a program sent before the `ready` line: the version
   check that runs first read them.
 

@@ -27,6 +27,20 @@ cx_config_load
 # shellcheck source=../../lib/cmd/jump.sh
 . "$ROOT/lib/cmd/jump.sh"
 
+# awk as macOS has it, everywhere: it refuses a newline in a -v value.
+awk() {
+  local a prev=""
+  for a in "$@"; do
+    [ "$prev" = -v ] && case "$a" in *$'\n'*)
+      printf 'awk: newline in string\n' >&2
+      return 2
+      ;;
+    esac
+    prev="$a"
+  done
+  command awk "$@"
+}
+
 cache() {
   mkdir -p "$CX_CACHE_DIR"
   printf '%b' "$1" >"$(cx_state_file)"

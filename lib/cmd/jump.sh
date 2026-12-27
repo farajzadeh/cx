@@ -120,10 +120,11 @@ EOF
   windows=$(tmux list-windows -a -F '#{session_name}	#{window_id}	#{@cx_target}' 2>/dev/null |
     awk -F'\t' '$3 != ""') || windows=""
 
-  # Only candidates that have a tab can be jumped to. Keep the order.
+  # Only candidates that have a tab can be jumped to. Keep the order. The
+  # windows go through the environment: macOS's awk refuses a newline in -v.
   local reachable
-  reachable=$(printf '%s\n' "$order" | awk -F'\t' -v w="$windows" '
-    BEGIN { n = split(w, L, "\n"); for (i = 1; i <= n; i++) { split(L[i], f, "\t"); if (f[3] != "" && !(f[3] in tab)) tab[f[3]] = f[1] "\t" f[2] } }
+  reachable=$(printf '%s\n' "$order" | _CX_JUMP_WINDOWS="$windows" awk -F'\t' '
+    BEGIN { n = split(ENVIRON["_CX_JUMP_WINDOWS"], L, "\n"); for (i = 1; i <= n; i++) { split(L[i], f, "\t"); if (f[3] != "" && !(f[3] in tab)) tab[f[3]] = f[1] "\t" f[2] } }
     ($1 in tab) { print $1 "\t" tab[$1] }')
   if [ -z "$reachable" ]; then
     local first
