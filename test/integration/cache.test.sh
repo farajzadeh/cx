@@ -83,8 +83,23 @@ _warm=$(_time_ms cx_run "$HOME_DIR" ls)
 it "a warm read beats a cold one"
 assert_ok test "$_warm" -lt "$_cold"
 
-it "a warm read does no SSH at all (well under a round trip)"
-assert_ok test "$_warm" -lt 250
+# Counted, not timed: a busy machine takes longer than any limit worth setting
+# just to start the shell and jq.
+mkdir -p "$HOME_DIR/bin"
+printf '#!/bin/sh\necho x >>"%s"\nexec "%s" "$@"\n' "$HOME_DIR/ssh-starts" "$(command -v ssh)" >"$HOME_DIR/bin/ssh"
+chmod +x "$HOME_DIR/bin/ssh"
+_ssh_starts() {
+  : >"$HOME_DIR/ssh-starts"
+  (PATH="$HOME_DIR/bin:$PATH" && cx_run "$HOME_DIR" "$@") >/dev/null 2>&1
+  wc -l <"$HOME_DIR/ssh-starts" | tr -d ' '
+}
+
+it "a warm read does no SSH at all"
+cx_run "$HOME_DIR" -r ls >/dev/null 2>&1
+assert_eq "$(_ssh_starts ls)" 0
+
+it "and a refresh does, so the count is a real one"
+assert_ok test "$(_ssh_starts -r ls)" -gt 0
 
 # ---------------------------------------------------------------------------
 
@@ -111,13 +126,15 @@ assert_not_contains "$_out" 'freshly-made'
 describe "--refresh, --no-cache and --stale"
 
 cx_run "$HOME_DIR" ls >/dev/null 2>&1
-_before=$(cx_age "$CACHE/list/cx-test-web1.json")
+# When it was written, not how old it is: an age also counts the time from the
+# write to the question, which on a busy machine is a second or more.
+_before=$(cx_mtime "$CACHE/list/cx-test-web1.json")
 sleep 1
 cx_run "$HOME_DIR" -r ls >/dev/null 2>&1
-_after=$(cx_age "$CACHE/list/cx-test-web1.json")
+_after=$(cx_mtime "$CACHE/list/cx-test-web1.json")
 
 it "--refresh rewrites the entry"
-assert_ok test "$_after" -le "$_before"
+assert_ok test "$_after" -gt "$_before"
 
 cx_run "$HOME_DIR" ls >/dev/null 2>&1
 _mtime_before=$(cx_mtime "$CACHE/list/cx-test-web1.json")
