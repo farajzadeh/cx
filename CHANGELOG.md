@@ -13,6 +13,15 @@ release sets both to the same number. After upgrading the client, run
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-27
+
+### Changed
+
+- Each `cx chat` has an ssh connection of its own instead of sharing the one
+  every other command uses, so chats and listings on a busy server no longer
+  slow each other down. A chat starts slightly slower. Where a second
+  connection cannot be made, the shared one is used as before.
+
 ### Fixed
 
 - `cx ls` on a server with thousands of conversations: the agent reads all
@@ -28,15 +37,11 @@ release sets both to the same number. After upgrading the client, run
   own files are removed now.
 - `cx jump` on macOS never found a tab when more than one was open: its awk
   refuses the way the list of tabs was passed.
+- `cx doctor` with no server named checked only the first one.
+- `cx doctor` says a server is signed in when its agent's version differs from
+  the client's too, instead of leaving that out.
 - `cx chat` lost lines a program sent before the `ready` line: the version
   check that runs first read them.
-
-### Changed
-
-- Each `cx chat` has an ssh connection of its own instead of sharing the one
-  every other command uses, so chats and listings on a busy server no longer
-  slow each other down. A chat starts slightly slower. Where a second
-  connection cannot be made, the shared one is used as before.
 
 ## [0.9.1] - 2026-12-27
 
@@ -433,7 +438,8 @@ Initial release: manage servers (`cx host`), provision the agent and sign
 Claude Code in on each one, create and list projects across servers, and
 open, resume, stop and ask Claude sessions that live in tmux on the server.
 
-[Unreleased]: https://github.com/farajzadeh/cx/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/farajzadeh/cx/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/farajzadeh/cx/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/farajzadeh/cx/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/farajzadeh/cx/compare/v0.8.7...v0.9.0
 [0.8.7]: https://github.com/farajzadeh/cx/compare/v0.8.6...v0.8.7

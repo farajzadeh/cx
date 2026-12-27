@@ -58,6 +58,7 @@ bash test/unit/create.test.sh              # new / wt add: --open, and asking fo
 bash test/unit/chat.test.sh                # cx chat and chat-mcp, against a fake Claude that replays real stream-json
 bash test/unit/usage.test.sh               # cx usage: limits, tokens from transcripts, the incremental cache
 bash test/unit/remote-control.test.sh      # Remote Control: the default ladder, the launch, what observe reports
+bash test/unit/doctor.test.sh              # cx doctor's server lines, which cx Studio reads
 bash test/unit/tail.test.sh                # cx tail: the cursor cx web streams with
 bash test/unit/web.test.sh                 # which cx web server runs, and what it is told
 bash test/unit/view.test.sh                # cx open --view: read-only, never creates

@@ -81,7 +81,7 @@ _doctor_host() {
   # A client newer than a server means the agent is missing fixes the client
   # may already depend on.
   if [ "$agentv" != "$CX_VERSION" ]; then
-    say "$(dash_mark) agent $agentv (client is $CX_VERSION)"
+    say "$(dash_mark) agent $agentv, signed in (client is $CX_VERSION)"
     hint "cx provision $alias   # update the agent"
     return 0
   fi
@@ -126,7 +126,8 @@ USAGE
     # output from concurrent probes is harder to read than it is fast.
     printf '%s\n' "$hosts" | while IFS= read -r h; do
       [ -n "$h" ] || continue
-      _doctor_host "$h" || true
+      # ssh would read the rest of the list from the loop's stdin.
+      _doctor_host "$h" </dev/null || true
     done
   fi
 
