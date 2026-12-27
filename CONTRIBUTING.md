@@ -3,6 +3,12 @@
 Thanks for looking. This project has a small number of hard rules; everything
 else is negotiable.
 
+## Report a problem or ask for a feature
+
+Open a [GitHub issue](https://github.com/farajzadeh/cx/issues/new/choose).
+Issues are public, so replace host names, addresses and project names you
+would rather keep private.
+
 ## Run the tests
 
 ```sh

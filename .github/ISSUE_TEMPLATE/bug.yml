@@ -1,0 +1,26 @@
+name: Something is wrong
+description: cx failed, printed something wrong, or is slow
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: This page is public. Replace host names, addresses and project names you would rather keep private.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The command you ran, what it printed, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: versions
+    attributes:
+      label: Versions
+      description: The output of `cx --version` and `cx doctor`, and the client's system (macOS, Ubuntu, …).
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: How often it happens, how many sessions and projects the server has, what you already tried.

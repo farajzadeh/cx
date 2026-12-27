@@ -1,0 +1,19 @@
+name: Something is missing
+description: Ask for a feature or a change
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: This page is public. Replace host names, addresses and project names you would rather keep private.
+  - type: textarea
+    id: need
+    attributes:
+      label: What you are trying to do
+      description: The need itself, and how you get by today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you would like cx to do
+      description: A command and the output you imagine, if you have one in mind.
