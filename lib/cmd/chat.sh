@@ -42,6 +42,13 @@ _chat_relay() {
   cat
 }
 
+# _chat_version OPTS — the agent's version, over the connection OPTS names.
+# ssh's own exit status comes back, so 255 means the connection failed.
+_chat_version() {
+  # shellcheck disable=SC2086
+  ssh $1 "$CX_T_HOST" "$CX_AGENT_PATH$(cx_remote_quote version)" </dev/null 2>/dev/null
+}
+
 cmd_chat() {
   case "${1:-}" in
     -h | --help)
@@ -185,8 +192,24 @@ EOF
     return "$rc"
   fi
 
-  local ver=""
-  ver=$(cx_agent "$CX_T_HOST" version 2>/dev/null) || true
+  # Each chat has an ssh connection of its own. Everything on one connection
+  # runs under one login session on the server, which gets one share of a busy
+  # CPU however many processes it holds: long chats and the listings beside
+  # them slowed each other down. The version check opens the connection and the
+  # chat rides it, so it costs one handshake.
+  #
+  # Where a second connection cannot be made (a key whose passphrase was typed
+  # for the first, a socket path too long) the shared one still works. Found
+  # out here, before the chat, because by then the caller's lines are at stake.
+  # That is also why stdin is /dev/null: ssh reads ahead, and would swallow
+  # lines a program sent before the ready line.
+  local opts ver="" vrc=0
+  opts=$(cx_ssh_opts "$$")
+  ver=$(_chat_version "$opts") || vrc=$?
+  if [ "$vrc" = 255 ]; then
+    opts=$(cx_ssh_opts)
+    ver=$(_chat_version "$opts") || true
+  fi
   if [ -z "$ver" ]; then
     err "the cx agent is not installed on $CX_T_HOST"
     hint "install it with: cx provision $CX_T_HOST"
@@ -225,8 +248,7 @@ EOF
   if [ "$suggest" = 1 ]; then extra=("${extra[@]+"${extra[@]}"}" --prompt-suggestions); fi
   [ ${#passthru[@]} -gt 0 ] && sep=(--)
 
-  local opts remote t
-  opts=$(cx_ssh_opts)
+  local remote t
   remote="$CX_AGENT_PATH$(cx_remote_quote chat "$CX_T_PROJECT" \
     "${CX_T_ARGS[@]+"${CX_T_ARGS[@]}"}" \
     "${CX_CLAUDE_ARGS[@]+"${CX_CLAUDE_ARGS[@]}"}" \

@@ -24,7 +24,14 @@ CX_AGENT_PATH='$HOME/.local/bin/cx-agent'
 # ssh waits ~2 minutes and one powered-off server appears to hang everything.
 # ControlPath uses %C (a hash) because %r@%h:%p overflows the ~104 byte Unix
 # socket path limit on long hostnames.
+#
+# With an ID, the options name a connection of the caller's own, shared with
+# nothing that does not pass the same ID, and gone soon after its last use.
+# Only cx chat does: see there for why.
+# shellcheck disable=SC2120  # the ID is passed from lib/cmd/chat.sh
 cx_ssh_opts() {
+  local own="${1:-}" persist="${CX_CONTROL_PERSIST:-10m}"
+  [ -n "$own" ] && persist=30
   # -F only when explicitly overridden. OpenSSH resolves the default config
   # path from the passwd database rather than $HOME, so setting HOME is not
   # enough to redirect it — this is the supported way to point cx at a
@@ -34,8 +41,8 @@ cx_ssh_opts() {
 
   printf '%s' \
     "$fflag-o ControlMaster=auto \
--o ControlPath=$HOME/.ssh/cm-%C \
--o ControlPersist=${CX_CONTROL_PERSIST:-10m} \
+-o ControlPath=$HOME/.ssh/cm-%C${own:+.$own} \
+-o ControlPersist=$persist \
 -o ConnectTimeout=${CX_CONNECT_TIMEOUT:-5} \
 -o ServerAliveInterval=30 \
 -o ServerAliveCountMax=6 \

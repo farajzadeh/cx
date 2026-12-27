@@ -716,22 +716,43 @@ cx_config_load
 
 # ssh, played by the agent itself: the remote command line is split the way
 # the far side's shell would split it, which is what makes the quoting real.
+#
+# It reads ahead on stdin for `version`, as the real one does. SSH_FAIL=1 is a
+# server that cannot be reached; SSH_FAIL=chat loses the connection once the
+# version is known; SSH_FAIL=own refuses every connection but the shared one.
 SSH_FAIL=0
-cx_agent() { [ "$2" = version ] && printf '%s\n' "$CX_AGENT_VERSION_EXPECTED"; }
 ssh() {
-  local remote=""
+  local remote="" path=""
   while [ $# -gt 0 ]; do
+    case "$1" in ControlPath=*) path="${1#ControlPath=}" ;; esac
     remote="$1"
     shift
   done
+  case "$remote" in
+    *" 'version'")
+      printf 'version %s\n' "$path" >>"$TMP/paths"
+      cat >/dev/null
+      [ "$SSH_FAIL" = 1 ] && return 255
+      [ "$SSH_FAIL" = own ] && [ "$path" != "$HOME/.ssh/cm-%C" ] && return 255
+      printf '%s\n' "$CX_AGENT_VERSION_EXPECTED"
+      return 0
+      ;;
+  esac
+  printf 'chat %s\n' "$path" >>"$TMP/paths"
   printf '%s\n' "$remote" >"$TMP/remote"
-  [ "$SSH_FAIL" = 1 ] && return 255
+  [ "$SSH_FAIL" = chat ] && return 255
   eval "set -- ${remote#"$CX_AGENT_PATH"}"
   bash "$ROOT/server/cx-agent" "$@"
 }
 
+: >"$TMP/paths"
 _o=$(printf '%s\n' '{"type":"user","message":{"role":"user","content":"hello"}}' | cmd_chat web1:api 2>/dev/null)
 _rc=$?
+it "keeps a line sent before ready, though ssh reads ahead"
+assert_contains "$_o" '"type":"result"'
+it "has a connection of its own, opened by the version check"
+assert_eq "$(cat "$TMP/paths")" "version $HOME/.ssh/cm-%C.$$
+chat $HOME/.ssh/cm-%C.$$"
 it "gives the ready line the full target, host included"
 assert_eq "$(printf '%s\n' "$_o" | head -1 | jq -r '[.event, .target] | join(" ")')" "ready web1:api"
 it "passes everything else through, ending with exit"
@@ -777,7 +798,24 @@ _rc=$?
 it "refuses a system prompt file it cannot read"
 assert_eq "$_rc" 3
 
+: >"$TMP/paths"
+SSH_FAIL=own
+_o=$(printf '%s\n' '{"type":"user","message":{"role":"user","content":"hello"}}' | cmd_chat web1:api 2>/dev/null)
+_rc=$?
+SSH_FAIL=0
+it "uses the shared connection when it cannot have its own"
+assert_eq "$_rc $(tail -1 "$TMP/paths")" "0 chat $HOME/.ssh/cm-%C"
+it "...and still loses no line"
+assert_contains "$_o" '"type":"result"'
+
 SSH_FAIL=1
+_o=$(cmd_chat web1:api </dev/null 2>/dev/null)
+_rc=$?
+SSH_FAIL=0
+it "ends with an exit line when the server cannot be reached"
+assert_eq "$(printf '%s\n' "$_o" | tail -1 | jq -r .event)" exit
+
+SSH_FAIL=chat
 _o=$(cmd_chat web1:api </dev/null 2>/dev/null)
 _rc=$?
 SSH_FAIL=0

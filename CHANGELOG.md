@@ -22,6 +22,15 @@ release sets both to the same number. After upgrading the client, run
   agent and the client no longer go through those one at a time, and `cx peek
   --json` reads the agent's answer fewer times. With 4,800 sessions it takes
   less than half the CPU time, and prints exactly the same.
+- `cx chat` lost lines a program sent before the `ready` line: the version
+  check that runs first read them.
+
+### Changed
+
+- Each `cx chat` has an ssh connection of its own instead of sharing the one
+  every other command uses, so chats and listings on a busy server no longer
+  slow each other down. A chat starts slightly slower. Where a second
+  connection cannot be made, the shared one is used as before.
 
 ## [0.9.1] - 2026-12-27
 

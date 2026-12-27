@@ -215,7 +215,9 @@ rather than hangs when it changes, and these are the facts to re-check first.
 The client half (`lib/cmd/chat.sh`) runs `cx-agent chat` over ssh like every
 other verb, with stdin and stdout passed straight through; it only puts the
 host into the first line's `target`, and writes the exit line itself when ssh
-fails. Everything else is the agent's `chat` verb and its `chat-mcp` helper,
+fails. Each chat has an ssh connection of its own, so that a long one and cx's
+other commands do not share one slice of a busy server's CPU; where a second
+connection cannot be made, it uses the shared one. Everything else is the agent's `chat` verb and its `chat-mcp` helper,
 both in `server/cx-agent`, in bash and jq like the rest of it.
 
 - `chat` starts `claude -p` in the session's directory with the pinned id,

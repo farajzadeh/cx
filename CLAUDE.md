@@ -607,6 +607,12 @@ Five commands, and the split between them is invariant 11 made concrete:
   - **Claude's status file says `busy`, not `waiting`, while a permission tool
     decides.** observe reports the chat's own pending count, and
     `lib/activity.sh` puts it ahead of Claude's status for a chat.
+  - **Each chat has its own ssh connection** (`cx_ssh_opts "$$"`). All of one
+    connection's commands run in one login session on the server, which is one
+    cgroup and one CPU share: with chats and listings on the shared one, the
+    listings took twice as long. The version check opens it, with stdin from
+    /dev/null because ssh reads ahead and would swallow lines sent before
+    `ready`, and falls back to the shared connection on 255.
   - **Do not key on field order:** a `result` line does not start with
     `"type"`. The relay looks for `"control_request"` anywhere in a line, and
     answers one (Claude never sends it here) rather than letting a turn hang.
