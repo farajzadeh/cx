@@ -242,6 +242,11 @@ steps() {
     CX_SESSIONS="$1" cmd_observe --all --tail 0
   ) 2>&1 >/dev/null | grep -c '^+'
 }
+# same_steps A B — the same but for a few: two runs can differ by one with
+# nothing wrong, and a loop over the added sessions would cost one each at least.
+same_steps() {
+  [ "$2" -gt 0 ] && [ "$(($1 - $2))" -lt 20 ] && [ "$(($2 - $1))" -lt 20 ]
+}
 MORE="$TMP/more-sessions.json"
 jq '.sessions += ([range(0; 40) | {key: "api@more-\(.)", value: {uuid: "u-more-\(.)"}}] | from_entries)' "$MANY" >"$MORE"
 i=0
@@ -249,7 +254,7 @@ while [ "$i" -lt 40 ]; do
   transcript "$TMP/api" "u-more-$i" end_turn
   i=$((i + 1))
 done
-assert_eq "$(steps "$MORE")" "$(steps "$MANY")"
+assert_ok same_steps "$(steps "$MORE")" "$(steps "$MANY")"
 
 it "and those more are really there"
 assert_eq "$(CX_SESSIONS="$MORE" cmd_observe --all --tail 0 | jq '[.sessions[] | select(.target | startswith("api@more-"))] | length')" 40

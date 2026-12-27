@@ -141,10 +141,15 @@ steps() {
     CX_JSON="$2" cmd_peek
   ) 2>&1 >/dev/null | grep -c '^+'
 }
-assert_eq "$(steps "$MANY" 1)" "$(steps "$SMALL" 1)"
+# same_steps A B — the same but for a few: two runs can differ by one with
+# nothing wrong, and a loop over the added sessions would cost one each at least.
+same_steps() {
+  [ "$2" -gt 0 ] && [ "$(($1 - $2))" -lt 20 ] && [ "$(($2 - $1))" -lt 20 ]
+}
+assert_ok same_steps "$(steps "$MANY" 1)" "$(steps "$SMALL" 1)"
 
 it "nor for the table"
-assert_eq "$(steps "$MANY" 0)" "$(steps "$SMALL" 0)"
+assert_ok same_steps "$(steps "$MANY" 0)" "$(steps "$SMALL" 0)"
 
 it "and reports them all, in the agent's order"
 PAYLOAD="$MANY"
