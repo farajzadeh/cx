@@ -13,6 +13,8 @@ release sets both to the same number. After upgrading the client, run
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-30
+
 ### Behaviour changes
 
 - `cx wt add` fetches origin first and starts a new branch at origin's default
@@ -451,7 +453,8 @@ Initial release: manage servers (`cx host`), provision the agent and sign
 Claude Code in on each one, create and list projects across servers, and
 open, resume, stop and ask Claude sessions that live in tmux on the server.
 
-[Unreleased]: https://github.com/farajzadeh/cx/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/farajzadeh/cx/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/farajzadeh/cx/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/farajzadeh/cx/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/farajzadeh/cx/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/farajzadeh/cx/compare/v0.8.7...v0.9.0
