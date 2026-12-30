@@ -172,4 +172,81 @@ it "removes it once the chat has ended"
 rm -rf "$CX_CHAT_DIR/u1"
 assert_eq "$(cmd_worktree rm api chatty 2>/dev/null | jq -r .removed)" true
 
+describe "worktree add — where a new branch starts"
+
+O="$TMP/origin.git"
+git clone -q --bare "$P" "$O"
+g "$P" remote add origin "$O"
+g "$P" fetch origin
+g "$P" remote set-head origin main
+# Someone else pushes: origin's main moves on, and this checkout has not heard.
+git clone -q "$O" "$TMP/other" 2>/dev/null
+g "$TMP/other" commit --allow-empty -m theirs
+g "$TMP/other" push origin main
+NEW=$(git -C "$O" rev-parse main)
+OLD=$(git -C "$P" rev-parse main)
+at() { git -C "$W/$1" rev-parse HEAD 2>/dev/null; }
+add() {
+  ERR=$(cmd_worktree add api "$@" 2>&1 >"$TMP/out")
+  OUT=$(cat "$TMP/out")
+}
+
+add a1
+it "starts at origin's newest commit, not at the local branch"
+assert_eq "$(at a1)" "$NEW"
+
+it "leaves the project's own branch alone"
+assert_eq "$(git -C "$P" rev-parse main)" "$OLD"
+
+it "says where it started"
+assert_eq "$(jq -r '"\(.from) \(.fetched)"' <<<"$OUT")" "origin/main true"
+
+it "gives the branch no upstream, so a plain push cannot go to main"
+assert_fail git -C "$W/a1" rev-parse --abbrev-ref '@{upstream}'
+
+add a2 --from main
+it "--from still means exactly what it says"
+assert_eq "$(at a2)" "$OLD"
+
+add a3 --from HEAD
+it "--from HEAD is the project's own checkout"
+assert_eq "$(at a3)" "$OLD"
+
+g "$P" commit --allow-empty -m mine
+add a4
+it "mentions commits that were never pushed"
+assert_contains "$ERR" "--from HEAD"
+
+g "$P" branch kept "$OLD"
+add kept
+it "checks out a branch that already exists as it is"
+assert_eq "$(at kept)" "$OLD"
+
+g "$P" symbolic-ref -d refs/remotes/origin/HEAD
+add a5
+it "finds the default branch when origin/HEAD was never recorded"
+assert_eq "$(at a5)" "$NEW"
+
+g "$P" remote set-url origin "$TMP/nowhere.git"
+add a6
+it "falls back to what was last fetched when origin does not answer"
+assert_eq "$(at a6) $(jq -r .fetched <<<"$OUT")" "$NEW false"
+
+it "and says so"
+assert_contains "$ERR" "could not fetch"
+
+# An origin that never answers: ssh is replaced by something that hangs.
+g "$P" remote set-url origin ssh://nowhere/x.git
+printf '#!/bin/sh\nexec sleep 60\n' >"$TMP/hang"
+chmod +x "$TMP/hang"
+T0=$SECONDS
+GIT_SSH="$TMP/hang" GIT_SSH_VARIANT=simple CX_FETCH_TIMEOUT=1 add a7
+it "does not wait forever for one that hangs"
+assert_eq "$([ $((SECONDS - T0)) -lt 30 ] && at a7)" "$NEW"
+
+g "$P" remote remove origin
+add a8
+it "uses HEAD where there is no origin"
+assert_eq "$(at a8) $(jq -r '"\(.from) \(.fetched)"' <<<"$OUT")" "$(git -C "$P" rev-parse HEAD) HEAD null"
+
 summary

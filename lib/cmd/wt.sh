@@ -31,7 +31,7 @@ A worktree is a separate checkout of the same repository on its own branch.
 Each one gets its own directory, so parallel Claude sessions never touch each
 other's files:
 
-  cx wt add web1:api/authfix          new branch 'authfix' off HEAD
+  cx wt add web1:api/authfix          new branch 'authfix' off origin's
   cx open   web1:api/authfix          work on it
   cx wt add web1:api/bug-123          a second task, at the same time
   cx open   web1:api/bug-123
@@ -44,7 +44,9 @@ with no target, or with a project and no /name, asks for what is missing.
 OPTIONS
   --branch B    branch name, if it should differ from the worktree name.
                 An existing branch is checked out rather than recreated.
-  --from REF    what to branch from (default: HEAD)
+  --from REF    what to branch from. Default: origin's default branch, such as
+                origin/master, fetched first. --from HEAD is what the project
+                has checked out, which is also the default without an origin.
   --open        for add: attach a Claude session in it once it exists
   --no-open     for add: do not, and do not ask
   -d, --detach  for add: start that session without attaching
@@ -219,12 +221,13 @@ _wt_add() {
 
   # `|| true` on every extraction: under `set -e` a failed command
   # substitution in an assignment aborts the function silently.
-  local wpath="" wbranch=""
+  local wpath="" wbranch="" wfrom=""
   wpath=$(printf '%s' "$out" | jq -r '.path // empty' 2>/dev/null) || true
   wbranch=$(printf '%s' "$out" | jq -r '.branch // empty' 2>/dev/null) || true
 
   say "  $(ok_mark) created $created"
-  [ -n "$wbranch" ] && note "    branch $wbranch"
+  wfrom=$(printf '%s' "$out" | jq -r '.from // empty' 2>/dev/null) || true
+  [ -n "$wbranch" ] && note "    branch $wbranch${wfrom:+, from $wfrom}"
   [ -n "$wpath" ] && note "    $wpath"
   say ""
 

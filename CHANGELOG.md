@@ -13,6 +13,15 @@ release sets both to the same number. After upgrading the client, run
 
 ## [Unreleased]
 
+### Behaviour changes
+
+- `cx wt add` fetches origin first and starts a new branch at origin's default
+  branch (`origin/master`, `origin/main`), not at whatever the project has
+  checked out. `--from HEAD` is the old behaviour, and any `--from` still means
+  exactly what it says. If origin does not answer within 20 seconds, the branch
+  starts at what was last fetched, with a warning; without an origin it starts
+  at HEAD as before. The answer has two new fields, `from` and `fetched`.
+
 ## [0.9.2] - 2026-12-30
 
 ### Changed

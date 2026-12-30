@@ -3942,6 +3942,73 @@ _worktree_remove() {
   return 1
 }
 
+# _git_fetch PATH REFSPEC — fetch one ref from origin, for at most
+# $CX_FETCH_TIMEOUT seconds. Nobody is there to answer a password prompt or to
+# press Ctrl-C, and there is no portable timeout(1), hence the loop. No gc: it
+# would go on in the background, holding the caller's ssh connection open.
+_git_fetch() {
+  local pid n=0 max=$((${CX_FETCH_TIMEOUT:-20} * 5))
+  GIT_TERMINAL_PROMPT=0 git -C "$1" -c gc.auto=0 fetch --quiet \
+    --no-recurse-submodules origin "$2" </dev/null >/dev/null 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$n" -ge "$max" ]; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 1
+    fi
+    n=$((n + 1))
+    sleep 0.2
+  done
+  wait "$pid" 2>/dev/null
+}
+
+# _origin_start PATH — where a new branch starts when nobody said: origin's
+# default branch, fetched now. Not HEAD, which is whatever the project's own
+# checkout has, and that is only as new as its last pull.
+#
+# Sets _OS_REF ("origin/master", or HEAD when there is no origin to ask),
+# _OS_COMMIT, and _OS_FETCHED (true, false, or null for no origin). An origin
+# that does not answer is not a reason to refuse: the branch starts at what was
+# last fetched, and says so.
+_origin_start() {
+  local path="$1" b="" ref ahead
+  _OS_REF=HEAD _OS_FETCHED=null
+  _OS_COMMIT=$(git -C "$path" rev-parse --verify -q 'HEAD^{commit}') || return 1
+  git -C "$path" config --get remote.origin.url >/dev/null 2>&1 || return 0
+
+  _OS_FETCHED=false
+  # origin/HEAD is written by clone. A repository given its origin later has
+  # none, and then the usual names are tried; a fetch tells which one exists.
+  b=$(git -C "$path" symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null) || b=""
+  b=${b#refs/remotes/origin/}
+  for b in ${b:-main master}; do
+    ref="refs/remotes/origin/$b"
+    if _git_fetch "$path" "+refs/heads/$b:$ref"; then
+      _OS_FETCHED=true
+      break
+    fi
+    git -C "$path" rev-parse --verify -q "$ref^{commit}" >/dev/null && break
+  done
+
+  if ! ref=$(git -C "$path" rev-parse --verify -q "refs/remotes/origin/$b^{commit}"); then
+    log "could not fetch from origin — starting from the project's own HEAD"
+    return 0
+  fi
+  _OS_COMMIT="$ref"
+  _OS_REF="origin/$b"
+  [ "$_OS_FETCHED" = true ] ||
+    log "could not fetch from origin — starting from $_OS_REF as last fetched"
+
+  # Commits made here and never pushed are not in the new branch. Said only
+  # when the project is on that branch; elsewhere it would be noise.
+  if [ "$(git -C "$path" symbolic-ref -q --short HEAD 2>/dev/null)" = "$b" ]; then
+    ahead=$(git -C "$path" rev-list --count "$_OS_COMMIT..HEAD" 2>/dev/null) || ahead=0
+    [ "${ahead:-0}" = 0 ] ||
+      log "$b here has $ahead commit(s) that $_OS_REF does not; to include them, use --from HEAD"
+  fi
+}
+
 _wt_add() {
   local name="" wt="" branch="" from=""
   while [ $# -gt 0 ]; do
@@ -3979,7 +4046,6 @@ _wt_add() {
   [ -n "$existing" ] && die "worktree '$wt' already exists at $existing" 4
 
   [ -n "$branch" ] || branch="$wt"
-  [ -n "$from" ] || from="HEAD"
 
   local base dir
   base=$(_worktree_base "$path")
@@ -3992,23 +4058,34 @@ _wt_add() {
   git -C "$path" rev-parse --verify --quiet HEAD >/dev/null 2>&1 ||
     die "$name has no commits yet — commit something before adding a worktree" 1
 
-  local created_branch=true
+  local created_branch=true fetched=null
   if git -C "$path" show-ref --verify --quiet "refs/heads/$branch"; then
     # Checking out an existing branch. --from would be ignored, so say so
     # rather than appearing to honour it.
-    [ "$from" = HEAD ] || log "branch $branch already exists; ignoring --from $from"
+    [ -z "$from" ] || log "branch $branch already exists; ignoring --from $from"
+    from=""
     created_branch=false
     git -C "$path" worktree add "$dir" "$branch" >&2 ||
       die "git worktree add failed (is $branch checked out somewhere else?)" 1
   else
-    git -C "$path" worktree add -b "$branch" "$dir" "$from" >&2 ||
+    local start="$from"
+    if [ -z "$from" ]; then
+      _origin_start "$path" || die "cannot read $name's HEAD" 1
+      from="$_OS_REF" fetched="$_OS_FETCHED"
+      # The commit, not origin/master: from a remote branch, git would set that
+      # as the new branch's upstream, and a plain push could go to master.
+      start="$_OS_COMMIT"
+    fi
+    git -C "$path" worktree add -b "$branch" "$dir" "$start" >&2 ||
       die "git worktree add failed" 1
   fi
 
   jq -nc --arg project "$name" --arg name "$wt" --arg path "$dir" \
     --arg branch "$branch" --argjson created "$created_branch" \
+    --arg from "$from" --argjson fetched "$fetched" \
     '{project:$project, name:$name, path:$path, branch:$branch,
-      branch_created:$created, created:true}'
+      branch_created:$created, created:true,
+      from: (if $from == "" then null else $from end), fetched:$fetched}'
 }
 
 _wt_list() {

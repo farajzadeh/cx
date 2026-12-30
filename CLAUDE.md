@@ -294,6 +294,14 @@ The grammar is `[host:]project[/worktree][@session]`, parsed by
 `_validate_name` has always rejected both in a project name, so no existing
 target changed meaning.
 
+**A new worktree's branch starts at origin's default branch, fetched then**
+(`_origin_start`), not at the project's HEAD, which is only as new as its last
+pull. It passes git the commit rather than `origin/master`, because from a
+remote branch git sets that as the upstream and a plain push could go to
+master. The fetch is bounded by hand and a failed one falls back with a
+warning. `merged` still compares with the project's HEAD, so a worktree made
+from a newer origin is not `merged` until the project pulls.
+
 Two orthogonal axes, and the distinction is the whole user-facing story:
 
 - **`@label`** — another conversation on the *same files*. Same directory,
