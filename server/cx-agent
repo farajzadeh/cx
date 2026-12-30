@@ -4043,7 +4043,7 @@ EOF
 #
 # Safe means all three, checked per worktree before anything is touched: its
 # branch is merged (nothing on it that the project lacks), nothing in it is
-# uncommitted, and no session is running in it. Anything that fails a check is
+# uncommitted, and no session or chat is running in it. Anything that fails is
 # kept and named with the reason, because "why is that one still here" is the
 # first question after a bulk removal. Branches are kept, as with any rm.
 _wt_rm_merged() {
@@ -4067,6 +4067,8 @@ _wt_rm_merged() {
       reason="has uncommitted changes"
     elif [ -n "$(_unit_sessions "$name/$wn" 0)" ]; then
       reason="has a running session"
+    elif [ -n "$(_unit_chats "$name/$wn")" ]; then
+      reason="has a running cx chat"
     elif _worktree_remove "$path" "$wp" 0 2>/dev/null; then
       _session_forget "$name/$wn" || true
       _goal_forget "$name/$wn" || true
@@ -4129,6 +4131,12 @@ _wt_rm() {
   if [ "$force" != 1 ] && [ -n "$(git -C "$wpath" status --porcelain 2>/dev/null | head -1)" ]; then
     die "$name/$wt has uncommitted changes — commit them, or discard with --force" 4
   fi
+
+  # A chat is refused, not ended, and --force does not change that: it is a
+  # program's conversation, and --force is about the files.
+  local chats
+  chats=$(_unit_chats "$name/$wt" | head -n 1)
+  [ -z "$chats" ] || die "$chats is held by a cx chat — let it finish first" 4
 
   # Same reason project removal does it: tmux otherwise holds a working
   # directory open on a path that is about to stop existing.
@@ -4932,6 +4940,22 @@ _chat_holds() {
   u=$(_session_uuid_get "$1" 2>/dev/null) || return 1
   [ -d "$CX_CHAT_DIR/$u" ] || return 1
   _chat_holder "$u" >/dev/null
+}
+
+# _unit_chats UNIT — the slugs of the live chats in UNIT's directory, its
+# labelled ones included. A chat has no tmux session, so _unit_sessions cannot
+# see it. Read from the claims, which name their slug: a pin can be dropped or
+# replaced while its chat runs, a claim is there as long as the chat is.
+_unit_chats() {
+  local d slug
+  for d in "$CX_CHAT_DIR"/*/; do
+    [ -r "$d/owner" ] || continue
+    IFS='	' read -r _ _ _ slug <"$d/owner" 2>/dev/null || true
+    case "$slug" in "$1" | "$1@"*) ;; *) continue ;; esac
+    d=${d%/}
+    _chat_holder "${d##*/}" >/dev/null && printf '%s\n' "$slug"
+  done
+  return 0
 }
 
 # _chat_claim UUID SLUG RUN — hold UUID's conversation for this process.

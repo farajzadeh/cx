@@ -57,7 +57,8 @@ OPTIONS
   --force       for rm: discard uncommitted changes in the worktree
   --merged      for rm: every worktree whose branch has nothing that is not
                 already in the project's branch, and that has no uncommitted
-                changes and no running session. Nothing unmerged is touched.
+                changes and no running session or chat. Nothing unmerged is
+                touched.
   -f PATTERN    for ls: only worktrees whose name, branch, project or host
                 matches — case-insensitive text, or a glob with *, as in cx ls
 
@@ -356,7 +357,7 @@ _wt_ls() {
 # _wt_rm_merged TARGET — remove every worktree of a project that git says is
 # safe to lose. The agent decides, per worktree, from facts it can check:
 # the branch has no commits the project's branch lacks, nothing is uncommitted,
-# and no session is running in it. Anything failing a check is kept and named.
+# and no session or chat is running in it. Anything failing is kept and named.
 _wt_rm_merged() {
   local target="$1"
 
@@ -369,7 +370,7 @@ _wt_rm_merged() {
   cx_agent_supports "$CX_T_HOST" "cx wt rm --merged" 0.4.0 || return 1
 
   note "This removes every worktree of $CX_T_HOST:$CX_T_PROJECT whose branch is already"
-  note "  merged, has no uncommitted changes, and has no session running in it."
+  note "  merged, has no uncommitted changes, and has no session or chat running in it."
   note "  Branches are kept. Anything else is left exactly as it is."
   say ""
   cx_confirm "Continue?" || {
@@ -467,9 +468,10 @@ _wt_rm() {
   fi
 
   if [ "$rc" -ne 0 ]; then
+    # No hint for 4: the agent has said which it is, uncommitted changes or a
+    # running chat, and --force only helps with the first.
     case "$rc" in
       2) hint "list what exists with: cx wt ls $CX_T_HOST:$CX_T_PROJECT" ;;
-      4) hint "keep the changes, or discard them with: cx wt rm $target --force" ;;
     esac
     return "$rc"
   fi

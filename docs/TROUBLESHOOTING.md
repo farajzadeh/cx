@@ -248,6 +248,13 @@ project with an empty repository. Make one first:
 cx shell web1:api      # then: git commit --allow-empty -m init
 ```
 
+### `cx wt rm` says the worktree is held by a cx chat
+
+A program — cx Studio, for example — has a conversation running in it, through
+`cx chat`. `cx peek` shows it. End that conversation where it was started, then
+remove the worktree. `--force` does not override this: it is only about
+uncommitted changes.
+
 ### `cx wt rm` says the worktree has uncommitted changes
 
 Deliberate — it refuses before stopping anything, so nothing is lost and your

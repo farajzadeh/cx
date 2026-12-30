@@ -142,7 +142,9 @@ drifts, and deriving means a worktree made by hand over SSH shows up in cx and
 one deleted by hand disappears. The same goes for a worktree's **`merged`**:
 `git merge-base --is-ancestor` against the project's HEAD, on every list.
 `worktree rm --merged` removes only what is merged, clean and idle, and names
-the reason for everything it keeps.
+the reason for everything it keeps. Idle means no tmux session **and no `cx
+chat`** (`_unit_chats`): a chat has no tmux session, so a check that asks only
+tmux deletes a directory from under one.
 
 **6. `server/cx-agent` is deliberately monolithic.** It is `scp`'d to servers
 as a single file and cannot source anything. It duplicates a little of

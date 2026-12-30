@@ -77,6 +77,14 @@ printf 'unsaved\n' >"$W/dirty/u"
 # live: merged, with a session running in it.
 g "$P" worktree add -b live "$W/live"
 
+# chatty: merged, with a cx chat in it and nothing in tmux. gone: the same,
+# but the chat died without giving its claim back.
+g "$P" worktree add -b chatty "$W/chatty"
+g "$P" worktree add -b gone "$W/gone"
+mkdir -p "$CX_CHAT_DIR/u1" "$CX_CHAT_DIR/u2"
+printf '%s\t%s\t/run\tapi/chatty@web\n' "$$" "$(_proc_start $$)" >"$CX_CHAT_DIR/u1/owner"
+printf '999999\t1\t/run\tapi/gone\n' >"$CX_CHAT_DIR/u2/owner"
+
 printf '{"version":1,"root":"%s","projects":[{"name":"api","path":"%s"}]}\n' "$TMP/projects" "$P" >"$CX_REGISTRY"
 
 describe "merged — in cx-agent list"
@@ -109,7 +117,7 @@ it "succeeds"
 assert_eq "$RC" 0
 
 it "removes what is merged, clean and idle"
-assert_eq "$(jq -r '.removed | sort | join(",")' <<<"$OUT")" "fresh,landed"
+assert_eq "$(jq -r '.removed | sort | join(",")' <<<"$OUT")" "fresh,gone,landed"
 
 it "really removes those directories"
 assert_fail test -d "$W/landed"
@@ -126,6 +134,9 @@ assert_contains "$(kept_reason dirty)" "uncommitted"
 it "keeps a worktree with a session running in it"
 assert_contains "$(kept_reason live)" "running"
 
+it "keeps a worktree with a cx chat in it, which tmux knows nothing about"
+assert_contains "$(kept_reason chatty)" "chat"
+
 it "leaves every kept directory where it was"
 assert_ok test -d "$W/wip"
 
@@ -135,5 +146,30 @@ assert_ok jq -e . <<<"$OUT"
 it "refuses --merged together with a worktree name"
 (cmd_worktree rm api wip --merged) >/dev/null 2>&1
 assert_eq "$?" 3
+
+describe "worktree rm, one worktree with a chat in it"
+
+ERR=$(cmd_worktree rm api chatty 2>&1 >/dev/null)
+it "refuses, with a conflict"
+(cmd_worktree rm api chatty) >/dev/null 2>&1
+assert_eq "$?" 4
+
+it "names the session the chat holds"
+assert_contains "$ERR" "api/chatty@web"
+
+it "refuses with --force too"
+(cmd_worktree rm api chatty --force) >/dev/null 2>&1
+assert_eq "$?" 4
+
+it "leaves it there"
+assert_ok test -d "$W/chatty"
+
+it "is not held up by a chat in another worktree whose name starts the same"
+g "$P" worktree add -b chat "$W/chat"
+assert_eq "$(cmd_worktree rm api chat 2>/dev/null | jq -r .removed)" true
+
+it "removes it once the chat has ended"
+rm -rf "$CX_CHAT_DIR/u1"
+assert_eq "$(cmd_worktree rm api chatty 2>/dev/null | jq -r .removed)" true
 
 summary

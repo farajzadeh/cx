@@ -35,6 +35,10 @@ release sets both to the same number. After upgrading the client, run
   copy, deleted `~/.local/share/cx` whole. On a machine that is also a server,
   that is where the agent keeps its projects, sessions and goals. Only cx's
   own files are removed now.
+- `cx wt rm` and `cx wt rm --merged` could remove a worktree while a `cx chat`
+  was running in it, because they looked only for tmux sessions. The first now
+  refuses with exit 4, with `--force` too; the second keeps that worktree and
+  says why.
 - `cx jump` on macOS never found a tab when more than one was open: its awk
   refuses the way the list of tabs was passed.
 - `cx doctor` with no server named checked only the first one.
